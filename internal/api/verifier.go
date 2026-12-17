@@ -25,12 +25,14 @@ import (
 const VerifierPath = "/verifier/v1/"
 
 const (
-	// VerifyScriptSHA256 and VerifyStyleSHA256 pin the single inline
-	// <script> and <style> of ui/verify.html, as UIScriptSHA256 and
-	// UIStyleSHA256 pin index.html's. Recompute them when the page changes;
-	// init refuses to start on a mismatch.
+	// VerifyScriptSHA256 pins the single inline <script> of ui/verify.html,
+	// as UIScriptSHA256 pins index.html's. Recompute it when the page
+	// changes; init refuses to start on a mismatch.
 	VerifyScriptSHA256 = "ImV2AJDwmrLk4mgG2bmwAmhIpym6edkeaId7L7mm+Zs="
-	VerifyStyleSHA256  = "3t0PApkTxQ1OoWjEzzn853lJ6wMAE3anV7PifE4MPxA="
+	// VerifyStyleSHA256 pins the single inline <style> of ui/verify.html, as
+	// UIStyleSHA256 pins index.html's. Recompute it when the page changes;
+	// init refuses to start on a mismatch.
+	VerifyStyleSHA256 = "3t0PApkTxQ1OoWjEzzn853lJ6wMAE3anV7PifE4MPxA="
 )
 
 // VerifyCSP is the policy for GET /verify, and the only policy that allows

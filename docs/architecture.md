@@ -85,7 +85,7 @@ The two Soroban contracts, and one research prototype that is never deployed:
 | --- | --- | --- |
 | `safety-registry` | Stores attestations produced off-chain and serves them: `attest`, `get_safety`, `is_safe`, `is_safe_masked`, `revoke`, `init`. | On-chain only. A contract cannot fetch, so it does not scan — it stores a severity and a bitset that `evidence_hash` makes checkable. |
 | `example-gate` | A worked integrator: refuses a deposit in an asset whose issuer can confiscate or freeze, by calling `get_safety`. | Depends only on the registry's interface, not on Assay at build time. |
-| `capability-probe` | Research prototype (#629): reads which `MECH_*` bits an asset's SAC exposes on chain (`AUTH_REQUIRED`; `CLAWBACK_ENABLED` when authorization is not required). See [sac-capability-probe.md](sac-capability-probe.md). | Not deployed and not adopted. Calls only the SAC; writes one balance entry per full probe. |
+| `scratch/capability-probe` | Research prototype (#629): reads which `MECH_*` bits an asset's SAC exposes on chain (`AUTH_REQUIRED`; `CLAWBACK_ENABLED` when authorization is not required). See [sac-capability-probe.md](sac-capability-probe.md). | Not deployed and not adopted. Calls only the SAC; writes one balance entry per full probe. |
 
 ## Cross-link
 

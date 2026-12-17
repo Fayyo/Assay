@@ -25,13 +25,20 @@ import (
 // a verifier can decode a Horizon record without linking an HTTP client. They
 // are re-exported here unchanged; see that package for their documentation.
 type (
-	Network           = horizondata.Network
-	Flags             = horizondata.Flags
-	AssetStat         = horizondata.AssetStat
+	// Network is horizondata.Network.
+	Network = horizondata.Network
+	// Flags is horizondata.Flags.
+	Flags = horizondata.Flags
+	// AssetStat is horizondata.AssetStat.
+	AssetStat = horizondata.AssetStat
+	// AccountThresholds is horizondata.AccountThresholds.
 	AccountThresholds = horizondata.AccountThresholds
-	Signer            = horizondata.Signer
-	Account           = horizondata.Account
-	TrustlineBalance  = horizondata.TrustlineBalance
+	// Signer is horizondata.Signer.
+	Signer = horizondata.Signer
+	// Account is horizondata.Account.
+	Account = horizondata.Account
+	// TrustlineBalance is horizondata.TrustlineBalance.
+	TrustlineBalance = horizondata.TrustlineBalance
 )
 
 const (

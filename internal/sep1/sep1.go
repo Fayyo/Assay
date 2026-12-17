@@ -34,10 +34,15 @@ import (
 // They are re-exported here unchanged; see that package for their
 // documentation.
 type (
-	Currency         = sep1data.Currency
-	Documentation    = sep1data.Documentation
-	Doc              = sep1data.Doc
-	LinkedDoc        = sep1data.LinkedDoc
+	// Currency is sep1data.Currency.
+	Currency = sep1data.Currency
+	// Documentation is sep1data.Documentation.
+	Documentation = sep1data.Documentation
+	// Doc is sep1data.Doc.
+	Doc = sep1data.Doc
+	// LinkedDoc is sep1data.LinkedDoc.
+	LinkedDoc = sep1data.LinkedDoc
+	// LinkedResolution is sep1data.LinkedResolution.
 	LinkedResolution = sep1data.LinkedResolution
 )
 

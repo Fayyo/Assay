@@ -5,6 +5,8 @@ package main
 import (
 	"encoding/json"
 	"syscall/js"
+
+	"github.com/use-assay/assay/internal/bundle"
 )
 
 // main registers assayVerifier on the JavaScript global object and then
@@ -40,3 +42,12 @@ func main() {
 }
 
 func parse(s string) js.Value { return js.Global().Get("JSON").Call("parse", s) }
+
+// moduleInfo identifies the module to a page that loads it, so the page can
+// refuse a module that reads a different bundle format than it expects.
+type moduleInfo struct {
+	Verifier     string `json:"verifier"`
+	BundleFormat int    `json:"bundle_format"`
+}
+
+var info = moduleInfo{Verifier: "assay-wasm", BundleFormat: bundle.FormatVersion}

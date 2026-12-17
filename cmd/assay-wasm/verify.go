@@ -18,15 +18,6 @@ import (
 	"github.com/use-assay/assay/internal/bundle"
 )
 
-// moduleInfo identifies the module to a page that loads it, so the page can
-// refuse a module that reads a different bundle format than it expects.
-type moduleInfo struct {
-	Verifier     string `json:"verifier"`
-	BundleFormat int    `json:"bundle_format"`
-}
-
-var info = moduleInfo{Verifier: "assay-wasm", BundleFormat: bundle.FormatVersion}
-
 // verifyJSON verifies archive (and, when onChainHash is not empty, compares
 // its digest with that on-chain evidence_hash) and returns the bundle.Result
 // as JSON. It is the whole of the verifier; the js and host mains only move

@@ -366,7 +366,7 @@ func TestStoreMatchesModel(t *testing.T) {
 			}
 			dir, err := os.MkdirTemp(t.TempDir(), "model")
 			if err != nil {
-				return err
+				return fmt.Errorf("model temp dir: %w", err)
 			}
 			return runStoreOps(dir, ops, retention, maxAssets)
 		}

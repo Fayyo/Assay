@@ -13,15 +13,15 @@ import (
 type Outcome string
 
 const (
-	// OutcomeOK: every check passed. The archived preimage hashes to the
+	// OutcomeOK means every check passed. The archived preimage hashes to the
 	// digest, every file matches the manifest, the report agrees with the
 	// preimage, and an on-chain hash, when one was given, is that digest.
 	OutcomeOK Outcome = "ok"
-	// OutcomeMismatch: the bundle was read and something in it does not
+	// OutcomeMismatch means the bundle was read and something in it does not
 	// match: a tampered file, a swapped report, or a digest that is not the
 	// on-chain evidence_hash. This is a verdict about the bundle.
 	OutcomeMismatch Outcome = "mismatch"
-	// OutcomeUnverifiable: no verdict could be reached. The bytes are not a
+	// OutcomeUnverifiable means no verdict could be reached. The bytes are not a
 	// bundle this build reads (not gzip, no manifest, an unknown format
 	// version), or the on-chain hash given to compare with is malformed. It
 	// is never reported as a mismatch: "could not check" and "checked and it

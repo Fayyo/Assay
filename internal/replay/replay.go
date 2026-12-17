@@ -33,7 +33,9 @@ import (
 // The recording index is defined in package recording, which has no network
 // code, and re-exported here unchanged; see that package for documentation.
 type (
-	Entry    = recording.Entry
+	// Entry is recording.Entry.
+	Entry = recording.Entry
+	// Manifest is recording.Manifest.
 	Manifest = recording.Manifest
 )
 

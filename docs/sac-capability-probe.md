@@ -13,7 +13,7 @@ read live when authorization is not required, at the cost of one ledger write.
 `AUTH_REVOCABLE` (freeze), `FLAGS_LOCKED`, `DOMAIN_UNVERIFIED` and
 `BLOCKLISTED` cannot be read by a contract at all. A prototype probe, its
 tests and its measured cost are in
-[`assay-contracts/contracts/capability-probe`](../assay-contracts/contracts/capability-probe).
+[`assay-contracts/scratch/capability-probe`](../assay-contracts/scratch/capability-probe).
 The recommendation is at the end: **do not adopt it into the registry or the
 gate; keep it as a documented, tested research prototype**, and revisit if the
 SAC ever exposes the issuer's flags.
@@ -107,7 +107,7 @@ Design decisions, each from a failure mode:
 
 Measured with `env.cost_estimate()` in the prototype's
 `probe_costs_are_within_the_recorded_baseline`, recorded in
-[`cost-baseline.json`](../assay-contracts/contracts/capability-probe/cost-baseline.json)
+[`cost-baseline.json`](../assay-contracts/scratch/capability-probe/cost-baseline.json)
 with the registry's 10% tolerance, next to the registry's own
 [`cost-baseline.json`](../assay-contracts/contracts/safety-registry/cost-baseline.json):
 
@@ -165,10 +165,13 @@ regression suite to run against such a host.
 
 ```sh
 cd assay-contracts
-cargo test -p assay-capability-probe
-UPDATE_COST_BASELINE=1 cargo test -p assay-capability-probe   # re-record the cost
+cargo test --manifest-path scratch/capability-probe/Cargo.toml
+UPDATE_COST_BASELINE=1 cargo test --manifest-path scratch/capability-probe/Cargo.toml   # re-record the cost
 ```
 
-The crate is a workspace member, so `make contract-test` and `make
-contract-lint` cover it. It is not built by `build-contract`, not part of the
-wasm-size baseline and not deployed.
+Like `scratch/quorum-budget`, the crate is excluded from the contracts
+workspace and keeps its own `Cargo.lock`, so it adds nothing to the workspace
+dependency graph. `make contract-test`, `make contract-lint` and CI do not run
+it: run the commands above after a change to it or to the soroban-sdk version
+it pins. It is not built by `build-contract`, not part of the wasm-size
+baseline and not deployed.

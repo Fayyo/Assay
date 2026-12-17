@@ -242,11 +242,16 @@ type stamped interface {
 // They are re-exported here unchanged; see that package for their
 // documentation.
 type (
-	DirectoryEntry  = expertdata.DirectoryEntry
-	BlockedDomain   = expertdata.BlockedDomain
-	Asset           = expertdata.Asset
+	// DirectoryEntry is expertdata.DirectoryEntry.
+	DirectoryEntry = expertdata.DirectoryEntry
+	// BlockedDomain is expertdata.BlockedDomain.
+	BlockedDomain = expertdata.BlockedDomain
+	// Asset is expertdata.Asset.
+	Asset = expertdata.Asset
+	// TrustlineCounts is expertdata.TrustlineCounts.
 	TrustlineCounts = expertdata.TrustlineCounts
-	AssetRating     = expertdata.AssetRating
+	// AssetRating is expertdata.AssetRating.
+	AssetRating = expertdata.AssetRating
 )
 
 // Client reads StellarExpert's curated data sets.

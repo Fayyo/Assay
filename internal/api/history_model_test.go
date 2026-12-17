@@ -542,7 +542,7 @@ func TestHistoryHandlerMatchesModel(t *testing.T) {
 			if fileBacked {
 				dir, err := os.MkdirTemp(t.TempDir(), "model")
 				if err != nil {
-					return err
+					return fmt.Errorf("model temp dir: %w", err)
 				}
 				r.path = filepath.Join(dir, "history.jsonl")
 			}
