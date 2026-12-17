@@ -151,6 +151,19 @@
                        color: var(--accent); margin: 0 0 .5rem; font-weight: 700; }
   .trustline-holder { font-family: ui-monospace, monospace; font-size: .8rem;
                       color: var(--muted); margin-top: .35rem; overflow-wrap: anywhere; }
+  /* The network is part of the question, not a setting: the same CODE-ISSUER
+     can exist on pubnet and testnet with different flags, so the selector sits
+     first in the form and the answered network is stamped on every result. */
+  .field-network { flex: 0 0 13rem; }
+  select {
+    width: 100%; padding: .6rem .7rem; font: inherit; font-weight: 700;
+    background: var(--bg); color: var(--fg); border: 2px solid var(--accent); border-radius: 6px;
+  }
+  .network-badge { display: inline-block; margin: 0 0 .75rem; padding: .2rem .6rem;
+                   border: 1px solid var(--accent); border-radius: 999px; font-size: .8rem;
+                   font-weight: 700; color: var(--accent); }
+  .network-badge.testnet { border-style: dashed; }
+  .verify-link { margin-top: .5rem; }
 </style>
 </head>
 <body>
@@ -161,6 +174,13 @@
   <div id="compat" role="alert"></div>
 
   <form id="f">
+    <div class="field field-network">
+      <label for="network">Network</label>
+      <select id="network" name="network">
+        <option value="pubnet" selected>Pubnet (mainnet)</option>
+        <option value="testnet">Testnet</option>
+      </select>
+    </div>
     <div class="field">
       <label for="asset">Asset (CODE-ISSUER)</label>
       <input id="asset" name="asset" spellcheck="false" autocomplete="off"
@@ -186,6 +206,8 @@
     Severity describes issuer <strong>capability</strong> only and is never adjusted
     by reputation. Accountability is reported separately. Reputation data is
     consumed from StellarExpert and attributed, never re-derived.
+    <p class="verify-link">Have an offline attestation bundle? <a href="/verify">Verify it in your browser</a>
+    without trusting this server's answer.</p>
   </footer>
 </main>
 
@@ -193,6 +215,20 @@
 const out = document.getElementById('out');
 const input = document.getElementById('asset');
 const holderInput = document.getElementById('holder');
+const networkSelect = document.getElementById('network');
+// activeNetwork is the network the current scan asked about. The attestation
+// and history panels read it, so they always describe the same ledger as the
+// scan above them even if the selector changes while they load.
+let activeNetwork = 'pubnet';
+function networkQuery(network) { return '&network=' + encodeURIComponent(network); }
+function selectNetwork(value) {
+  networkSelect.value = (value === 'testnet') ? 'testnet' : 'pubnet';
+}
+function networkBadge(answered) {
+  const name = answered || activeNetwork;
+  const label = name === 'testnet' ? 'Testnet' : (name === 'pubnet' ? 'Pubnet (mainnet)' : name);
+  return el('p', 'network-badge ' + (name === 'testnet' ? 'testnet' : 'pubnet'), 'Network: ' + label);
+}
 const go = document.getElementById('go');
 const compat = document.getElementById('compat');
 
@@ -356,15 +392,20 @@ function fmtTime(value) {
 // setURL keeps the address bar in step with the scan. A verdict is shareable as
 // a link, so every scan re-states the query it answered. The holder= param is
 // included when present so a deep link reproduces the full view.
-function setURL(asset, holder) {
+function setURL(asset, holder, network) {
   const url = new URL(window.location.href);
   url.searchParams.set('asset', asset);
+  if (network && network !== 'pubnet') {
+    url.searchParams.set('network', network);
+  } else {
+    url.searchParams.delete('network');
+  }
   if (holder) {
     url.searchParams.set('holder', holder);
   } else {
     url.searchParams.delete('holder');
   }
-  history.pushState({ asset: asset, holder: holder || '' }, '', url);
+  history.pushState({ asset: asset, holder: holder || '', network: network || 'pubnet' }, '', url);
 }
 
 document.querySelectorAll('.ex').forEach(b =>
@@ -376,6 +417,7 @@ window.addEventListener('popstate', () => {
   const params = new URLSearchParams(window.location.search);
   const asset = params.get('asset');
   const holder = params.get('holder') || '';
+  selectNetwork(params.get('network'));
   if (asset) { input.value = asset; holderInput.value = holder; scan(); }
 });
 
@@ -411,7 +453,9 @@ async function scan() {
   }
   holderInputError(null);
 
-  setURL(asset, holder);
+  const network = networkSelect.value;
+  activeNetwork = network;
+  setURL(asset, holder, network);
   // A newer scan supersedes an older one: abort the older request and ignore
   // anything it still delivers, so a slow earlier answer cannot overwrite a
   // later one.
@@ -421,7 +465,7 @@ async function scan() {
   go.disabled = true;
   out.replaceChildren(note('Scanning…'));
   try {
-    let url = '/api/v1/scan?asset=' + encodeURIComponent(asset);
+    let url = '/api/v1/scan?asset=' + encodeURIComponent(asset) + networkQuery(network);
     if (holder) url += '&holder=' + encodeURIComponent(holder);
     const r = await fetch(url, { signal: scanController.signal });
     if (token !== currentToken) return;
@@ -456,6 +500,9 @@ async function scan() {
       return;
     }
     await render(body, r.headers.get('X-Assay-Undetermined') === 'true', asset, holder, token);
+    // State which network answered, from the server's own header rather than
+    // from the selector, so the label cannot disagree with the report.
+    if (token === currentToken) out.prepend(networkBadge(r.headers.get('X-Assay-Network')));
   } catch (err) {
     if (err.name === 'AbortError') return;
     if (token !== currentToken) return;
@@ -680,7 +727,7 @@ async function attestationSection(asset) {
   const section = el('section', 'attest');
   section.append(el('h2', null, 'Attestation arguments'));
   try {
-    const r = await fetch('/api/v1/attestation?asset=' + encodeURIComponent(asset));
+    const r = await fetch('/api/v1/attestation?asset=' + encodeURIComponent(asset) + networkQuery(activeNetwork));
     const body = await r.json();
     if (!r.ok) {
       section.append(note('Attestation unavailable: ' + String(body.error || r.status)));
@@ -727,7 +774,7 @@ async function historySection(asset) {
   const section = el('section', 'history');
   section.append(el('h2', null, 'Observation history'));
   try {
-    const r = await fetch('/api/v1/history?asset=' + encodeURIComponent(asset));
+    const r = await fetch('/api/v1/history?asset=' + encodeURIComponent(asset) + networkQuery(activeNetwork));
     const h = await r.json();
     if (!r.ok) {
       section.append(note('History is unavailable: ' + String(h.error || r.status)));
@@ -822,6 +869,7 @@ function transitionNode(t) {
   const params = new URLSearchParams(window.location.search);
   const asset = params.get('asset');
   const holder = params.get('holder') || '';
+  selectNetwork(params.get('network'));
   if (asset && !incompatible) { input.value = asset; holderInput.value = holder; scan(); }
 })();
 </script>

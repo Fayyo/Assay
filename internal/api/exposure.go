@@ -37,6 +37,8 @@ const (
 // needed to walk a large account.
 type exposureResponse struct {
 	Account string `json:"account"`
+	// Network is the network the account and its trustlines were read from.
+	Network string `json:"network"`
 	// Total is the number of credit trustlines the account holds, known
 	// because one /accounts fetch lists all of them; it is the size of the
 	// whole listing, not of this page.
@@ -105,6 +107,11 @@ func (s *Server) handleExposure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ns, ok := s.requestNetwork(w, r)
+	if !ok {
+		return
+	}
+
 	limit := defaultExposureLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -137,7 +144,7 @@ func (s *Server) handleExposure(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	trustlines, err := s.Scanner.Horizon.Trustlines(ctx, baseAccount)
+	trustlines, err := ns.scanner.Horizon.Trustlines(ctx, baseAccount)
 	if err != nil {
 		if errors.Is(err, horizon.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, apiErr(codeAccountNotFound, "account not found on the ledger"))
@@ -159,6 +166,7 @@ func (s *Server) handleExposure(w http.ResponseWriter, r *http.Request) {
 
 	resp := exposureResponse{
 		Account: account,
+		Network: NetworkName(ns.network),
 		Total:   len(trustlines),
 		Limit:   limit,
 		Assets:  []exposureAsset{},
@@ -175,7 +183,7 @@ func (s *Server) handleExposure(w http.ResponseWriter, r *http.Request) {
 			resp.NextCursor = &next
 			break
 		}
-		entry := s.exposureFor(ctx, account, trustlines[i])
+		entry := s.exposureFor(ctx, ns.scanner, account, trustlines[i])
 		resp.Assets = append(resp.Assets, entry)
 	}
 	resp.Count = len(resp.Assets)
@@ -191,7 +199,7 @@ func (s *Server) handleExposure(w http.ResponseWriter, r *http.Request) {
 // per-asset answer. A scan error becomes an undetermined entry with the error
 // as its reason — the asset is held, so silence would read as absence of a
 // finding, and absence of a finding is exactly what must not be inferred.
-func (s *Server) exposureFor(ctx context.Context, account string, tl horizon.TrustlineBalance) exposureAsset {
+func (s *Server) exposureFor(ctx context.Context, scanner *scan.Scanner, account string, tl horizon.TrustlineBalance) exposureAsset {
 	asset := mechanics.Asset{Code: tl.AssetCode, Issuer: tl.AssetIssuer}
 	entry := exposureAsset{
 		Asset:              asset,
@@ -199,7 +207,7 @@ func (s *Server) exposureFor(ctx context.Context, account string, tl horizon.Tru
 		UndeterminedChecks: []string{},
 	}
 
-	report, err := s.Scanner.ScanWithHolder(ctx, asset, account)
+	report, err := scanner.ScanWithHolder(ctx, asset, account)
 	if err != nil {
 		entry.Undetermined = true
 		entry.Reason = err.Error()
@@ -229,7 +237,9 @@ func (s *Server) exposureFor(ctx context.Context, account string, tl horizon.Tru
 // silently.
 func (s *Server) withExposureLimit(limiter *RateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := s.ClientKey(r)
+		// Keyed by network as well as client: each network's upstreams are
+		// separate services, so testnet traffic must not spend pubnet's budget.
+		key := s.networkKey(r) + "|" + s.ClientKey(r)
 		ok, retry := limiter.Allow(key)
 		if !ok {
 			secs := int64(retry / time.Second)
@@ -253,7 +263,9 @@ func (s *Server) withExposureLimit(limiter *RateLimiter, next http.HandlerFunc) 
 // User-Agent from a single client. A refused caller is told when to retry.
 func (s *Server) withScanLimit(limiter *RateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := s.ClientKey(r)
+		// Keyed by network as well as client: each network's upstreams are
+		// separate services, so testnet traffic must not spend pubnet's budget.
+		key := s.networkKey(r) + "|" + s.ClientKey(r)
 		ok, retry := limiter.Allow(key)
 		if !ok {
 			secs := int64(retry / time.Second)
