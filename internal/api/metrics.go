@@ -266,10 +266,16 @@ type metricsBody struct {
 	// A fetch lasting exactly BucketEdges[i] seconds is counted in bucket i.
 	// Fetches longer than the longest bucket edge are counted in the last bucket.
 	SourceLatencyBucketCounts map[string][]uint64 `json:"source_latency_bucket_counts"`
-	// Networks breaks every counter above down by network short name
-	// ("pubnet", "testnet"), so an operator answering both can tell which
-	// ledger's sources are failing.
-	Networks map[string]NetworkMetrics `json:"networks"`
+	// SchedulerLastStartAgeSeconds is seconds since the last scheduled
+	// observation round began, or -1 when none has run or the scheduler is
+	// not configured.
+	SchedulerLastStartAgeSeconds int64 `json:"scheduler_last_start_age_seconds"`
+	// SchedulerLastSuccessAgeSeconds is seconds since the last successful
+	// scheduled observation round, or -1 when none has succeeded or the
+	// scheduler is not configured.
+	SchedulerLastSuccessAgeSeconds int64 `json:"scheduler_last_success_age_seconds"`
+	// SchedulerFailures is the cumulative count of failed scheduled scans.
+	SchedulerFailures uint64 `json:"scheduler_failures"`
 }
 
 // handleMetrics serves GET /metrics: the counters this server has collected
@@ -281,10 +287,11 @@ type metricsBody struct {
 // standard library. Every Prometheus series carries a network label.
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	body := metricsBody{
-		ScanOutcomes:              map[string]uint64{},
-		SourceFailures:            map[string]uint64{},
-		SourceLatencyBucketCounts: map[string][]uint64{},
-		Networks:                  map[string]NetworkMetrics{},
+		ScanOutcomes:                   map[string]uint64{},
+		SourceFailures:                 map[string]uint64{},
+		SourceLatencyBucketCounts:      map[string][]uint64{},
+		SchedulerLastStartAgeSeconds:   -1,
+		SchedulerLastSuccessAgeSeconds: -1,
 	}
 	if s.Metrics != nil {
 		body.ScanOutcomes = s.Metrics.OutcomeCounts()
@@ -292,10 +299,14 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		body.SourceLatencyBucketCounts = s.Metrics.SourceLatencyBucketCounts()
 		body.Networks = s.Metrics.ByNetwork()
 	}
+	sched := s.Scheduler.Snapshot()
+	body.SchedulerLastStartAgeSeconds = sched.LastStartAgeSecs
+	body.SchedulerLastSuccessAgeSeconds = sched.LastSuccessAgeSecs
+	body.SchedulerFailures = sched.Failures
 	if wantsPrometheus(r) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		writePrometheusMetrics(w, body.Networks)
+		writePrometheusMetrics(w, body.ScanOutcomes, body.SourceFailures, body.SchedulerLastStartAgeSeconds, body.SchedulerLastSuccessAgeSeconds, body.SchedulerFailures)
 		return
 	}
 	writeJSON(w, http.StatusOK, body)
@@ -335,12 +346,12 @@ func escapePrometheusLabelValue(s string) string {
 	return b.String()
 }
 
-// writePrometheusMetrics renders the counters, one series per (network,
-// label), sorted by network and then label so the output is stable.
-func writePrometheusMetrics(w io.Writer, byNetwork map[string]NetworkMetrics) {
-	networks := make([]string, 0, len(byNetwork))
-	for n := range byNetwork {
-		networks = append(networks, n)
+func writePrometheusMetrics(w io.Writer, outcomes, sourceFailures map[string]uint64, schedulerLastStartAge, schedulerLastSuccessAge int64, schedulerFailures uint64) {
+	_, _ = fmt.Fprintln(w, "# HELP assay_scan_outcomes_total Scan results per outcome class.")
+	_, _ = fmt.Fprintln(w, "# TYPE assay_scan_outcomes_total counter")
+	classes := make([]string, 0, len(outcomes))
+	for c := range outcomes {
+		classes = append(classes, c)
 	}
 	sort.Strings(networks)
 
@@ -365,5 +376,24 @@ func writePrometheusMetrics(w io.Writer, byNetwork map[string]NetworkMetrics) {
 
 	_, _ = fmt.Fprintln(w, "# HELP assay_source_failures_total Scans whose report recorded that source as not having answered.")
 	_, _ = fmt.Fprintln(w, "# TYPE assay_source_failures_total counter")
-	series("assay_source_failures_total", "source", func(nm NetworkMetrics) map[string]uint64 { return nm.SourceFailures })
+	sources := make([]string, 0, len(sourceFailures))
+	for s := range sourceFailures {
+		sources = append(sources, s)
+	}
+	sort.Strings(sources)
+	for _, s := range sources {
+		_, _ = fmt.Fprintf(w, "assay_source_failures_total{source=\"%s\"} %d\n", escapePrometheusLabelValue(s), sourceFailures[s])
+	}
+
+	_, _ = fmt.Fprintln(w, "# HELP assay_scheduler_last_start_age_seconds Seconds since the last scheduled observation started; -1 if none.")
+	_, _ = fmt.Fprintln(w, "# TYPE assay_scheduler_last_start_age_seconds gauge")
+	_, _ = fmt.Fprintf(w, "assay_scheduler_last_start_age_seconds %d\n", schedulerLastStartAge)
+
+	_, _ = fmt.Fprintln(w, "# HELP assay_scheduler_last_success_age_seconds Seconds since the last successful scheduled observation; -1 if none.")
+	_, _ = fmt.Fprintln(w, "# TYPE assay_scheduler_last_success_age_seconds gauge")
+	_, _ = fmt.Fprintf(w, "assay_scheduler_last_success_age_seconds %d\n", schedulerLastSuccessAge)
+
+	_, _ = fmt.Fprintln(w, "# HELP assay_scheduler_failures_total Failed scheduled observation scans.")
+	_, _ = fmt.Fprintln(w, "# TYPE assay_scheduler_failures_total counter")
+	_, _ = fmt.Fprintf(w, "assay_scheduler_failures_total %d\n", schedulerFailures)
 }

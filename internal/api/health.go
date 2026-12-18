@@ -160,6 +160,9 @@ type HealthProber struct {
 	// Registry checks the configured attested set. Its result is informational
 	// and never changes readiness status.
 	Registry *RegistryStalenessProber
+	// Scheduler reports the scheduled observation loop's state. Its result is
+	// informational and never changes readiness status.
+	Scheduler *SchedulerState
 
 	mu      sync.Mutex
 	last    time.Time  // start of the most recent real probe round
@@ -180,6 +183,7 @@ func NewHealthProber(s *Server) *HealthProber {
 	return &HealthProber{
 		upstreams: probeEndpoints(s),
 		Registry:  s.RegistryStaleness,
+		Scheduler: s.Scheduler,
 	}
 }
 
@@ -219,6 +223,10 @@ type Readiness struct {
 	// RegistryStaleness is informational. A stale or unavailable registry
 	// read never changes the readiness status.
 	RegistryStaleness RegistryStaleness `json:"registry_staleness"`
+	// Scheduler reports the scheduled observation loop's last start, last
+	// success and failures. Informational: it never changes the readiness
+	// status.
+	Scheduler SchedulerStatus `json:"scheduler"`
 }
 
 // RegistrySafetyReader reads one attestation from the configured registry.
@@ -421,6 +429,7 @@ func (p *HealthProber) Run(ctx context.Context) Readiness {
 	if p.cached != nil && (now.Sub(p.last) < ttl || now.Sub(p.last) < minInt) {
 		ans := *p.cached
 		stampAge(&ans, now)
+		ans.Scheduler = p.Scheduler.SnapshotAt(now)
 		p.mu.Unlock()
 		return ans
 	}
@@ -441,13 +450,18 @@ func (p *HealthProber) Run(ctx context.Context) Readiness {
 			if p.cached != nil {
 				ans := *p.cached
 				stampAge(&ans, now)
+				ans.Scheduler = p.Scheduler.SnapshotAt(now)
 				return ans
 			}
-			return unknownReadiness(now)
+			ans := unknownReadiness(now)
+			ans.Scheduler = p.Scheduler.SnapshotAt(now)
+			return ans
 		case <-ctx.Done():
 			// The caller gave up. Nothing is reported — in particular not
 			// healthy. The next caller runs the round.
-			return unknownReadiness(now)
+			ans := unknownReadiness(now)
+			ans.Scheduler = p.Scheduler.SnapshotAt(now)
+			return ans
 		}
 	}
 
@@ -467,7 +481,9 @@ func (p *HealthProber) Run(ctx context.Context) Readiness {
 		}
 		close(flight.done)
 		p.mu.Unlock()
-		return unknownReadiness(now)
+		ans := unknownReadiness(now)
+		ans.Scheduler = p.Scheduler.SnapshotAt(now)
+		return ans
 	}
 
 	p.mu.Lock()
@@ -613,6 +629,13 @@ func readinessOf(results []UpstreamStatus) (status, reason string) {
 		case kindConsumed:
 			consumedDown = true
 		}
+	}
+
+	ans := Readiness{
+		CheckedAt:         now,
+		Upstreams:         results,
+		RegistryStaleness: registryStatus,
+		Scheduler:         p.Scheduler.SnapshotAt(now),
 	}
 	switch {
 	case horizonDown:

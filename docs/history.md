@@ -282,49 +282,37 @@ evicting an old observation can make an old transition unavailable. That is the
 honest consequence of a bounded history, and it is why the pair is returned
 alongside each difference.
 
-### Networks
+## Storage cost and ceiling
 
-A history belongs to a **(network, asset)** pair, not to an asset. The same
-`CODE-ISSUER` on pubnet and on testnet are two assets that share a name: their
-flags, holders and issuers' behaviour are independent, and a transition derived
-between a pubnet observation and a testnet one would describe a change that
-never happened. So:
-
-- **Every observation names its network.** `temporal.Observation` carries
-  `network` (the ledger passphrase). It is bookkeeping, outside every
-  `evidence_hash` preimage: the preimage already binds the network itself (from
-  `assay-evidence-v3`), and adding the field changes no digest.
-- **The store is keyed by (network, asset).** `Store.List(network, asset)` and
-  `Store.Len(network, asset)` take both; an `Append` without a network is
-  refused with `ErrNoNetwork` rather than filed under a guess. Retention applies
-  per series; `max_assets` counts series, so the same asset on two networks
-  uses two of the 512.
-- **Comparing across networks is refused.** `temporal.Between` returns a
-  `*temporal.CrossNetworkError` (matching `temporal.ErrCrossNetwork`) and a
-  transition in state `unknown` when the two observations name different
-  networks. Observations that do not name a network (a saved report from before
-  networks were recorded) still compare, as they always did.
-- **The response says which network.** `GET /api/v1/history` carries
-  `network`, and takes `?network=` like every network-scoped endpoint
-  ([api.md](api.md#networks)).
-
-**Old logs are refused, not guessed.** The on-disk record is now version 3,
-which adds `network`. A log written by an older server (versions 1 and 2) has
-no network, and nothing in it says which ledger it came from — the old server
-scanned pubnet by default, but `-network testnet` or a testnet Horizon made it
-scan testnet with an identical log. Opening such a log fails with
-`ErrUnnetworked`, naming the file and line, unless the operator states the
-network:
+`Append` rewrites the whole log on every file-backed append, so its cost grows
+linearly with the retained record count. The benchmarks in
+[`internal/history/bench_test.go`](../internal/history/bench_test.go) measure one
+append at 1k, 10k and 100k records:
 
 ```sh
-assay serve -history /data/history.jsonl -history-migrate-network pubnet
+go test -bench . ./internal/history/
 ```
 
-The migration stamps every un-networked record with that network and rewrites
-the log as version 3 immediately (atomically, as every write is), so the next
-start needs no flag and a crash before the first scan cannot lose the decision.
-Records that already name a network are left alone. The server logs how many
-records it migrated.
+Measured on 2026-12-18 (linux/amd64, Intel Xeon Platinum 8370C, Go 1.26):
+
+| Retained records | Time per append | Allocated per append |
+| --- | --- | --- |
+| 1,000 | 1.7 ms | 534 KB, 3,023 allocs |
+| 10,000 | 16.7 ms | 5.3 MB, 30,033 allocs |
+| 100,000 | 158 ms | 55 MB, 300,035 allocs |
+
+The measured cost is about 1.5 µs per retained record. The default bounds cap
+the log at `512 × 256 = 131,072` records, so the worst-case append is on the
+order of 200 ms. That is acceptable for human-rate scans and the default
+scheduled interval, and it is why the default bounds are the documented
+ceiling: a deployment that keeps the defaults stays within this cost.
+
+**Recommendation:** keep the default bounds and the whole-file rewrite for now.
+If a deployment needs a larger retained set or a much higher append rate, the
+next step is an append-only log with periodic compaction, which makes the common
+append O(1) while keeping the same bounded retained set. That format change is
+not part of this work; the measured ceiling above is the supported size until
+it is.
 
 ## What this does not do
 
@@ -344,8 +332,14 @@ observations to history automatically:
 assay serve -observe /path/to/assets.txt -observe-interval 6h
 ```
 
-- `-observe FILE` — path to a text file with one `CODE-ISSUER` asset per line.
-  Empty lines and lines starting with `#` are ignored.
+- `-observe FILE` — path to an asset list file in either format:
+  - plain text: one `CODE-ISSUER` asset per line; empty lines and lines
+    starting with `#` are ignored;
+  - [`attested.json`](../attested.json) format: a JSON object with an `assets`
+    array of objects carrying an `asset` string.
+
+  The format is detected by content. A malformed file reports the line number
+  for text, or the key or index for JSON.
 - `-observe-interval DURATION` — interval between scans (default `6h`).
 
 Each scheduled scan uses the same scan path as `/api/v1/scan`, records an
