@@ -298,7 +298,7 @@ func TestUIIndexSelectsNetworkDefaultingToPubnet(t *testing.T) {
 	if !strings.Contains(html, `<select id="network" name="network">`) {
 		t.Fatal("ui/index.html has no network selector")
 	}
-	if !strings.Contains(html, `<option value="pubnet" selected>`) {
+	if !strings.Contains(html, `<option value="pubnet" selected`) {
 		t.Error("the network selector does not default to pubnet")
 	}
 	form := html[strings.Index(html, `<form id="f">`):strings.Index(html, `</form>`)]

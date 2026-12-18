@@ -162,6 +162,19 @@
                        color: var(--accent); margin: 0 0 .5rem; font-weight: 700; }
   .trustline-holder { font-family: ui-monospace, monospace; font-size: .8rem;
                       color: var(--muted); margin-top: .35rem; overflow-wrap: anywhere; }
+  /* The network is part of the question, not a setting: the same CODE-ISSUER
+     can exist on pubnet and testnet with different flags, so the selector sits
+     first in the form and the answered network is stamped on every result. */
+  .field-network { flex: 0 0 13rem; }
+  select {
+    width: 100%; padding: .6rem .7rem; font: inherit; font-weight: 700;
+    background: var(--bg); color: var(--fg); border: 2px solid var(--accent); border-radius: 6px;
+  }
+  .network-badge { display: inline-block; margin: 0 0 .75rem; padding: .2rem .6rem;
+                   border: 1px solid var(--accent); border-radius: 999px; font-size: .8rem;
+                   font-weight: 700; color: var(--accent); }
+  .network-badge.testnet { border-style: dashed; }
+  .verify-link { margin-top: .5rem; }
   /* Language switcher (#620). The page is usable in English, French and
      Spanish; the choice is part of the URL (?lang=) so a shared link opens in
      the language it was shared in. */
@@ -189,10 +202,10 @@
 
   <form id="f">
     <div class="field field-network">
-      <label for="network">Network</label>
+      <label for="network" data-i18n="form.network.label"></label>
       <select id="network" name="network">
-        <option value="pubnet" selected>Pubnet (mainnet)</option>
-        <option value="testnet">Testnet</option>
+        <option value="pubnet" selected data-i18n="network.pubnet"></option>
+        <option value="testnet" data-i18n="network.testnet"></option>
       </select>
     </div>
     <div class="field">
@@ -242,6 +255,12 @@ const MESSAGES = {
     'form.holder.optional': "(optional — G… address, 56 characters)",
     'form.holder.placeholder': "GADDRESS… (optional)",
     'form.scan': "Scan",
+    'form.network.label': "Network",
+    'network.pubnet': "Pubnet (mainnet)",
+    'network.testnet': "Testnet",
+    'network.badge': "Network: {name}",
+    'verify.text': "Have an offline attestation bundle? {link} without trusting this server's answer.",
+    'verify.link': "Verify it in your browser",
     'examples.try': "Try:",
     'footer.text': "Severity describes issuer {capability} only and is never adjusted by reputation. Accountability is reported separately. Reputation data is consumed from StellarExpert and attributed, never re-derived.",
     'footer.capability': "capability",
@@ -365,6 +384,12 @@ const MESSAGES = {
     'form.holder.optional': "(facultatif — adresse G…, 56 caractères)",
     'form.holder.placeholder': "GADRESSE… (facultatif)",
     'form.scan': "Scanner",
+    'form.network.label': "Réseau",
+    'network.pubnet': "Pubnet (réseau principal)",
+    'network.testnet': "Testnet",
+    'network.badge': "Réseau : {name}",
+    'verify.text': "Vous avez un bundle d'attestation hors ligne ? {link} sans faire confiance à la réponse de ce serveur.",
+    'verify.link': "Vérifiez-le dans votre navigateur",
     'examples.try': "Essayez :",
     'footer.text': "La sévérité décrit uniquement la {capability} de l'émetteur et n'est jamais ajustée selon la réputation. La responsabilité est rapportée séparément. Les données de réputation proviennent de StellarExpert et sont attribuées, jamais re-dérivées.",
     'footer.capability': "capacité",
@@ -488,6 +513,12 @@ const MESSAGES = {
     'form.holder.optional': "(opcional — dirección G…, 56 caracteres)",
     'form.holder.placeholder': "GDIRECCIÓN… (opcional)",
     'form.scan': "Escanear",
+    'form.network.label': "Red",
+    'network.pubnet': "Pubnet (red principal)",
+    'network.testnet': "Testnet",
+    'network.badge': "Red: {name}",
+    'verify.text': "¿Tiene un bundle de atestación sin conexión? {link} sin confiar en la respuesta de este servidor.",
+    'verify.link': "Verifíquelo en su navegador",
     'examples.try': "Pruebe:",
     'footer.text': "La severidad describe solo la {capability} del emisor y nunca se ajusta por reputación. La responsabilidad se informa por separado. Los datos de reputación se consumen de StellarExpert y se atribuyen, nunca se vuelven a derivar.",
     'footer.capability': "capacidad",
@@ -667,8 +698,8 @@ function selectNetwork(value) {
 }
 function networkBadge(answered) {
   const name = answered || activeNetwork;
-  const label = name === 'testnet' ? 'Testnet' : (name === 'pubnet' ? 'Pubnet (mainnet)' : name);
-  return el('p', 'network-badge ' + (name === 'testnet' ? 'testnet' : 'pubnet'), 'Network: ' + label);
+  const label = name === 'testnet' ? t('network.testnet') : (name === 'pubnet' ? t('network.pubnet') : name);
+  return el('p', 'network-badge ' + (name === 'testnet' ? 'testnet' : 'pubnet'), t('network.badge', { name: label }));
 }
 const go = document.getElementById('go');
 const compat = document.getElementById('compat');
@@ -738,6 +769,13 @@ function applyStatic() {
   });
   document.getElementById('footer').replaceChildren(
     ...tNodes('footer.text', { capability: el('strong', null, t('footer.capability')) }));
+  // The offline check: a bundle can be verified in this browser, by the
+  // WebAssembly verifier at /verify, without trusting this server's answer.
+  const verifyLink = el('a', null, t('verify.link'));
+  verifyLink.href = '/verify';
+  const verifyNote = el('p', 'verify-link');
+  verifyNote.append(...tNodes('verify.text', { link: verifyLink }));
+  document.getElementById('footer').append(verifyNote);
   langSelect.value = lang;
 }
 
