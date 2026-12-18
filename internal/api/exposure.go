@@ -181,7 +181,7 @@ func (s *Server) handleExposure(w http.ResponseWriter, r *http.Request) {
 		Assets:  []exposureAsset{},
 	}
 
-	entries, next := s.scanExposurePage(ctx, account, trustlines[start:end])
+	entries, next := s.scanExposurePage(ctx, ns.scanner, account, trustlines[start:end])
 	resp.Assets = append(resp.Assets, entries...)
 	if next < end-start {
 		resume := start + next
@@ -204,9 +204,10 @@ type exposureResult struct {
 	finished bool
 }
 
-// scanExposurePage scans a page of trustlines with bounded concurrency and
-// returns the entries to serve, in page order, and the page-relative index of
-// the first trustline not served (len(trustlines) when every one was).
+// scanExposurePage scans a page of trustlines with bounded concurrency, using
+// the scanner of the network the request named, and returns the entries to
+// serve, in page order, and the page-relative index of the first trustline not
+// served (len(trustlines) when every one was).
 //
 // Workers take trustlines in ascending order and write each result into its
 // own index, so the page order is the trustline order whatever order the
@@ -222,7 +223,7 @@ type exposureResult struct {
 // back (undetermined, with its reason), and the cursor moves past it, so a
 // caller is never stuck re-requesting an asset that cannot be answered within
 // one page deadline. That is the behavior the sequential loop always had.
-func (s *Server) scanExposurePage(ctx context.Context, account string, trustlines []horizon.TrustlineBalance) ([]exposureAsset, int) {
+func (s *Server) scanExposurePage(ctx context.Context, scanner *scan.Scanner, account string, trustlines []horizon.TrustlineBalance) ([]exposureAsset, int) {
 	n := len(trustlines)
 	results := make([]exposureResult, n)
 
@@ -250,7 +251,7 @@ func (s *Server) scanExposurePage(ctx context.Context, account string, trustline
 				if i >= n {
 					return
 				}
-				entry := s.exposureFor(ctx, account, trustlines[i])
+				entry := s.exposureFor(ctx, scanner, account, trustlines[i])
 				results[i] = exposureResult{entry: entry, started: true, finished: ctx.Err() == nil}
 			}
 		}()
