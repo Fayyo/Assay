@@ -8,11 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
 // sizeBaseline is size-baseline.json: the module's size when it was last
-// recorded, the toolchain it was recorded with, and the budget.
+// recorded, the Go release it was recorded with, and the budget.
 type sizeBaseline struct {
 	Go               string `json:"go"`
 	Build            string `json:"build"`
@@ -20,6 +21,19 @@ type sizeBaseline struct {
 	GzipBytes        int    `json:"gzip_bytes"`
 	BudgetGzipBytes  int    `json:"budget_gzip_bytes"`
 	TolerancePercent int    `json:"tolerance_percent"`
+}
+
+// goRelease is the Go release a toolchain version belongs to, without its
+// patch number: "go1.27.3" is "go1.27". The baseline records the release
+// rather than the exact toolchain so it does not repeat go.mod's patch
+// version (TestGoVersionSingleSource), and a patch update, which barely moves
+// the module, does not turn the growth check off.
+func goRelease(v string) string {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return v
+	}
+	return parts[0] + "." + parts[1]
 }
 
 // buildFlags are the flags the module is shipped with; the baseline is only
@@ -52,7 +66,7 @@ func TestModuleSizeWithinBaseline(t *testing.T) {
 	_, _ = zw.Write(raw)
 	_ = zw.Close()
 	got := sizeBaseline{
-		Go:               runtime.Version(),
+		Go:               goRelease(runtime.Version()),
 		Build:            "GOOS=js GOARCH=wasm go build -trimpath -ldflags='-s -w' ./cmd/assay-wasm",
 		RawBytes:         len(raw),
 		GzipBytes:        gz.Len(),
