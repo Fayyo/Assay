@@ -129,33 +129,23 @@ matching section — see [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ## CLI and HTTP API
 
-- **2026-12-17 — one server for pubnet and testnet.** `assay serve -network
-  pubnet[=URL] -network testnet[=URL]` serves both networks; every
-  network-scoped endpoint takes `?network=` (pubnet by default, so existing
-  clients see no change) and an unserved network is `400
-  network_not_configured`. Responses name their network (`X-Assay-Network`,
-  and `network` in history, exposure, events, observations and transitions);
-  history, the exposure limiter and `/metrics` (a `network` label, plus a
-  per-network `networks` object) are keyed by network; `/readyz` reports each
-  network and is `unavailable` only when every network is. History records are
-  now log version 3 and carry their network: an older `-history` log is
-  refused at startup unless `-history-migrate-network pubnet|testnet` stamps
-  and rewrites it. `temporal.Between` refuses to compare observations from
-  different networks. The UI gains a network selector (#632).
-- **2026-12-17 — bundle verification in the browser.** `GET /verify` runs the
-  WebAssembly build of `assay verify -bundle` (`cmd/assay-wasm`, served from
-  `/verifier/v1/` with `-verifier-dir`, built into the container image) on a
-  bundle the user picks, with an optional on-chain `evidence_hash` comparison;
-  the bundle never leaves the browser. The page has its own CSP, the only one
-  allowing `'wasm-unsafe-eval'`. Outcome classes (`ok`, `mismatch`,
-  `unverifiable`) are now defined once in `internal/bundle` and shared with
-  the CLI, whose exit codes are unchanged (#631).
-- **2026-12-17 — history store bounds applied whole on reopen.** Reopening a
-  `-history` log under a lower asset bound could evict an asset on the
-  strength of a half-loaded history and leave another truncated; and a log
-  trimmed by lower bounds kept the trimmed records on disk, so a later start
-  with higher bounds brought them back. Both found by the new model-based
-  tests (#630).
+- **2026-12-17 — contract holders.** `holder=` on `GET /api/v1/scan` accepts
+  a `C…` contract. Its balance entry in the asset's Stellar Asset Contract is
+  read over Stellar RPC and reported with the trustline reasoning, attributed
+  to `soroban-rpc/sac-balance`, without changing severity
+  ([#619](https://github.com/use-assay/Assay/issues/619)).
+- **2026-12-17 — powers exercised.** `assay-attester --watch` logs a
+  `power exercised` line when an attested issuer claws back a balance or
+  revokes a holder's authorization. Reported only; severity is unaffected
+  ([#617](https://github.com/use-assay/Assay/issues/617)).
+- **2026-12-17 — concurrent exposure pages.** `GET /api/v1/exposure` scans a
+  page's assets four at a time. Page order is unchanged, and on the page
+  deadline the page returns the completed prefix with `next_cursor` at the
+  first unfinished asset ([#614](https://github.com/use-assay/Assay/issues/614)).
+- **2026-12-17 — freshness from the oldest input.** A report's age is measured
+  from its oldest evidence `retrieved_at`, not from `scanned_at`, so a cached
+  answer ages the verdict. `stale_reason` names the input that set the age
+  ([#613](https://github.com/use-assay/Assay/issues/613)).
 - **2026-12-16 — testnet scanning.** `scan`, `attestation`, `history` and
   `serve` take `-network pubnet|testnet`, and `serve` also reads
   `ASSAY_NETWORK`. A testnet Horizon URL now selects testnet by itself; before,
