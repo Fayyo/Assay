@@ -100,17 +100,16 @@ var (
 	ErrLocked = errors.New("history: already in use by another process")
 	// ErrClosed reports use of a store after Close released its writer lock.
 	ErrClosed = errors.New("history: store is closed")
-	// ErrNoNetwork reports an observation that does not name its network.
-	// Observations are keyed by (network, asset), and storing one without a
-	// network would file it under no ledger at all (#632).
-	ErrNoNetwork = errors.New("history: observation names no network")
-	// ErrUnnetworked reports a log written before observations carried their
-	// network. Its records cannot be assigned to a ledger without being told
-	// which one, so the store refuses to load it unless Options.MigrateNetwork
-	// (serve -history-migrate-network) declares the network the old records
-	// were read from.
-	ErrUnnetworked = errors.New("history: log records carry no network")
+	// ErrNetworkMismatch reports a log written for a different network than
+	// the one the store was opened for. History keys on the asset alone, so
+	// loading it would mix verdicts for different chains under one key.
+	ErrNetworkMismatch = errors.New("history: log belongs to a different network")
 )
+
+// PubnetPassphrase is the network a record is read as when it carries no
+// network field. Every log written before the field existed came from a
+// pubnet server, so this keeps old logs loading exactly as they did.
+const PubnetPassphrase = "Public Global Stellar Network ; September 2015"
 
 // Store is an append-only, per-asset sequence of observations, ordered by time.
 //
@@ -128,6 +127,7 @@ type Store struct {
 	path      string
 	retention int
 	maxAssets int
+	network   string
 	lock      *os.File
 	closed    bool
 	// migrated counts records stamped by Options.MigrateNetwork at open.
@@ -162,6 +162,7 @@ func NewWithLimits(n, m int) *Store {
 		byAsset:   map[seriesKey][]temporal.Observation{},
 		retention: n,
 		maxAssets: m,
+		network:   PubnetPassphrase,
 	}
 }
 
@@ -191,32 +192,23 @@ func OpenWithRetention(path string, n int) (*Store, error) {
 // applied while loading, so a log written under a larger bound is rewritten to
 // the smaller retained set on the next append.
 func OpenWithLimits(path string, n, m int) (*Store, error) {
-	return OpenWithOptions(path, Options{Retention: n, MaxAssets: m})
+	return OpenForNetwork(path, n, m, PubnetPassphrase)
 }
 
-// Options configures OpenWithOptions. The zero value is Open's behaviour.
-type Options struct {
-	// Retention is the per-series observation bound; non-positive means
-	// DefaultRetention.
-	Retention int
-	// MaxAssets is the global bound on (network, asset) series; non-positive
-	// means DefaultMaxAssets.
-	MaxAssets int
-	// MigrateNetwork, when set, stamps every loaded record that carries no
-	// network with this one, and rewrites the log so the migration is durable.
-	//
-	// It exists for exactly one case: a log written before observations named
-	// their network (log versions 1 and 2). Those records were read from
-	// whichever ledger ASSAY_HORIZON_URL pointed at when they were taken, and
-	// only the operator knows which that was. Without this option such a log
-	// is refused with ErrUnnetworked rather than assumed to be pubnet: a
-	// guessed network is a false statement about where the facts came from.
-	MigrateNetwork horizon.Network
-}
-
-// OpenWithOptions is Open with every knob explicit. See Options.
-func OpenWithOptions(path string, opts Options) (_ *Store, err error) {
-	s := NewWithLimits(opts.Retention, opts.MaxAssets)
+// OpenForNetwork is OpenWithLimits for a server scanning the network named by
+// passphrase (an empty passphrase means pubnet).
+//
+// Every persisted record carries the network it was observed on. A log with a
+// record for any other network is refused with ErrNetworkMismatch, naming both
+// networks, because history keys on the asset only and a testnet log read by a
+// pubnet server (or the reverse) would produce false transitions. A record
+// without a network field predates the field and is read as pubnet. The first
+// write stamps every record in the file with the store's network.
+func OpenForNetwork(path string, n, m int, passphrase string) (_ *Store, err error) {
+	s := NewWithLimits(n, m)
+	if passphrase != "" {
+		s.network = passphrase
+	}
 	s.path = path
 	if path == "" {
 		return s, nil
@@ -264,24 +256,19 @@ func OpenWithOptions(path string, opts Options) (_ *Store, err error) {
 		}
 		// v1 records have no Evidence field; it stays nil after decode, which
 		// is treated as an empty slice by observation(). v2+ records carry it.
-		// Neither carries a network; v3 records always do.
-		if rec.Version < 1 || rec.Version > logVersion {
+		if rec.Version != logVersion && rec.Version != 1 && rec.Version != 2 {
 			return nil, fmt.Errorf("history: decode %s: unsupported log record version %d, want %d",
 				path, rec.Version, logVersion)
 		}
-		if rec.Network == "" {
-			if opts.MigrateNetwork == "" {
-				return nil, fmt.Errorf("%w: %s line %d (log version %d) was written before "+
-					"observations named their network, and it cannot be assigned to a ledger "+
-					"by guessing; restart with -history-migrate-network pubnet (or testnet) "+
-					"naming the network the log was recorded from, or move the file aside",
-					ErrUnnetworked, path, lineNo, rec.Version)
-			}
-			rec.Network = opts.MigrateNetwork
-			migrated++
+		recNet := rec.Network
+		if recNet == "" {
+			recNet = PubnetPassphrase
 		}
-		loaded++
-		s.addLocked(rec.observation())
+		if recNet != s.network {
+			return nil, fmt.Errorf("%w: %s holds %q records but this server scans %q; point -history at a log for this network",
+				ErrNetworkMismatch, path, recNet, s.network)
+		}
+		s.insertLocked(rec.observation())
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("history: read %s: %w", path, err)
@@ -517,7 +504,7 @@ func (s *Store) persistLocked() error {
 	w := bufio.NewWriter(tmp)
 	for _, key := range sortedKeys(s.byAsset) {
 		for _, o := range s.byAsset[key] {
-			b, err := json.Marshal(record(o))
+			b, err := json.Marshal(record(o, s.network))
 			if err != nil {
 				_ = tmp.Close()
 				return fmt.Errorf("history: encode observation: %w", err)
@@ -553,8 +540,8 @@ func (s *Store) persistLocked() error {
 //   - v1: asset, at, mechanics, severities, accountability, undetermined flags.
 //     Evidence was not persisted; reloaded observations have an empty slice.
 //   - v2: adds the evidence slice so EvidenceTransition survives a restart.
-//   - v3: adds the network passphrase (#632). Every v3 record carries one; v1
-//     and v2 records do not, and load only through Options.MigrateNetwork.
+//   - v3: adds the network the observation was made on. A record without it
+//     (v1 or v2) is read as pubnet, and the first write stamps the file.
 const logVersion = 3
 
 // logRecord is the persisted shape of one observation.
@@ -577,13 +564,15 @@ type logRecord struct {
 	Severity           uint32                   `json:"severity"`
 	Accountability     mechanics.Accountability `json:"accountability,omitempty"`
 	Evidence           []mechanics.Evidence     `json:"evidence,omitempty"`
+	Network            string                   `json:"network,omitempty"`
 	Undetermined       bool                     `json:"undetermined"`
 	UndeterminedChecks []string                 `json:"undetermined_checks,omitempty"`
 }
 
-func record(o temporal.Observation) logRecord {
+func record(o temporal.Observation, network string) logRecord {
 	return logRecord{
 		Version:            logVersion,
+		Network:            network,
 		Asset:              o.Asset,
 		Network:            o.Network,
 		At:                 o.At,
