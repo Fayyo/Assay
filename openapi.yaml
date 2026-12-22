@@ -996,12 +996,6 @@ components:
       properties:
         asset:
           $ref: '#/components/schemas/Asset'
-        network:
-          type: string
-          description: >-
-            Full passphrase of the Stellar network the observation was read
-            from. Every observation the history store returns carries one;
-            an observation is identified by (network, asset).
         at:
           type: string
           format: date-time

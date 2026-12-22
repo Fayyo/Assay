@@ -1108,7 +1108,7 @@ function fmtTime(value) {
 // a link, so every scan re-states the query it answered. The holder= param is
 // included when present so a deep link reproduces the full view; lang= is left
 // as it is, so the link also keeps its language.
-function setURL(asset, holder) {
+function setURL(asset, holder, network) {
   const url = new URL(window.location.href);
   url.searchParams.delete('account');
   url.searchParams.set('asset', asset);
