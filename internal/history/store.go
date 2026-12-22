@@ -38,15 +38,6 @@
 //     observations are least recent is evicted whole, which keeps every
 //     retained asset's per-asset history intact. Both bounds are reported in
 //     every API response. See docs/history.md.
-//
-//   - Sequences are keyed by (network, asset), not by asset (#632). The same
-//     CODE-ISSUER can exist on pubnet and testnet with different flags (#41),
-//     so one server answering both networks, or one log reused across a
-//     restart that changed ASSAY_HORIZON_URL, would otherwise interleave two
-//     ledgers' observations and derive transitions between them that happened
-//     on neither. An observation without a network is refused, and a log
-//     written before records carried one is refused at open unless the
-//     operator declares its network (Options.MigrateNetwork).
 package history
 
 import (
@@ -61,7 +52,7 @@ import (
 	"sync"
 	"time"
 
-	horizon "github.com/use-assay/assay/internal/horizon/horizondata"
+	"github.com/use-assay/assay/internal/horizon"
 	"github.com/use-assay/assay/internal/mechanics"
 	"github.com/use-assay/assay/internal/temporal"
 )
@@ -109,7 +100,7 @@ var (
 // PubnetPassphrase is the network a record is read as when it carries no
 // network field. Every log written before the field existed came from a
 // pubnet server, so this keeps old logs loading exactly as they did.
-const PubnetPassphrase = "Public Global Stellar Network ; September 2015"
+const PubnetPassphrase = string(horizon.PublicNet)
 
 // Store is an append-only, per-asset sequence of observations, ordered by time.
 //
@@ -117,21 +108,14 @@ const PubnetPassphrase = "Public Global Stellar Network ; September 2015"
 // concurrent use, which the HTTP server requires because scans and history
 // reads arrive on separate connections.
 type Store struct {
-	mu sync.Mutex
-	// byAsset holds one time-ordered sequence per (network, asset). The
-	// network is part of the key because the same CODE-ISSUER can exist on
-	// pubnet and testnet with different flags (#41): keyed by asset alone, a
-	// store shared across networks would interleave two ledgers' observations
-	// and derive transitions between them that happened on neither (#632).
-	byAsset   map[seriesKey][]temporal.Observation
+	mu        sync.Mutex
+	byAsset   map[string][]temporal.Observation
 	path      string
 	retention int
 	maxAssets int
-	network   string
+	network   horizon.Network
 	lock      *os.File
 	closed    bool
-	// migrated counts records stamped by Options.MigrateNetwork at open.
-	migrated int
 }
 
 // New returns an in-memory Store that retains DefaultRetention observations per
@@ -159,10 +143,10 @@ func NewWithLimits(n, m int) *Store {
 		m = DefaultMaxAssets
 	}
 	return &Store{
-		byAsset:   map[seriesKey][]temporal.Observation{},
+		byAsset:   map[string][]temporal.Observation{},
 		retention: n,
 		maxAssets: m,
-		network:   PubnetPassphrase,
+		network:   horizon.PublicNet,
 	}
 }
 
@@ -207,7 +191,7 @@ func OpenWithLimits(path string, n, m int) (*Store, error) {
 func OpenForNetwork(path string, n, m int, passphrase string) (_ *Store, err error) {
 	s := NewWithLimits(n, m)
 	if passphrase != "" {
-		s.network = passphrase
+		s.network = horizon.Network(passphrase)
 	}
 	s.path = path
 	if path == "" {
@@ -239,13 +223,12 @@ func OpenForNetwork(path string, n, m int, passphrase string) (_ *Store, err err
 	}
 	defer func() { _ = f.Close() }()
 
+	loaded := 0
 	sc := bufio.NewScanner(f)
 	// Observations carry evidence-derived check names and can legitimately be
 	// longer than the default 64 KiB line limit.
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	migrated, loaded, lineNo := 0, 0, 0
 	for sc.Scan() {
-		lineNo++
 		line := sc.Bytes()
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -260,15 +243,17 @@ func OpenForNetwork(path string, n, m int, passphrase string) (_ *Store, err err
 			return nil, fmt.Errorf("history: decode %s: unsupported log record version %d, want %d",
 				path, rec.Version, logVersion)
 		}
-		recNet := rec.Network
-		if recNet == "" {
-			recNet = PubnetPassphrase
+		// Filled in here, not only when the file is next written, so the same
+		// log compares the same way before and after a restart.
+		if rec.Network == "" {
+			rec.Network = horizon.PublicNet
 		}
-		if recNet != s.network {
+		if rec.Network != s.network {
 			return nil, fmt.Errorf("%w: %s holds %q records but this server scans %q; point -history at a log for this network",
-				ErrNetworkMismatch, path, recNet, s.network)
+				ErrNetworkMismatch, path, rec.Network, s.network)
 		}
-		s.insertLocked(rec.observation())
+		s.addLocked(rec.observation())
+		loaded++
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("history: read %s: %w", path, err)
@@ -284,15 +269,7 @@ func OpenForNetwork(path string, n, m int, passphrase string) (_ *Store, err err
 	// Close the log before any rewrite: on Windows a file that is still open
 	// cannot be replaced by rename. The deferred Close is then a no-op.
 	_ = f.Close()
-	if migrated > 0 {
-		// Rewrite now rather than on the next append, so the migration is
-		// durable: a restart without the flag must find a v3 log, not refuse
-		// the same un-networked records again because no scan happened in
-		// between.
-		if err := s.persistLocked(); err != nil {
-			return nil, fmt.Errorf("history: migrate %s to network %q: %w", path, opts.MigrateNetwork, err)
-		}
-	} else if retained := s.countLocked(); retained < loaded {
+	if s.countLocked() < loaded {
 		// The bounds dropped records while loading (the log was written under
 		// a higher -history-retention or asset bound). Rewrite now so the file
 		// is again exactly the retained set: otherwise a later start with
@@ -301,16 +278,7 @@ func OpenForNetwork(path string, n, m int, passphrase string) (_ *Store, err err
 			return nil, fmt.Errorf("history: rewrite %s under the current bounds: %w", path, err)
 		}
 	}
-	s.migrated = migrated
 	return s, nil
-}
-
-// Migrated reports how many un-networked records OpenWithOptions stamped with
-// Options.MigrateNetwork, so the caller can log that a migration happened.
-func (s *Store) Migrated() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.migrated
 }
 
 // Append records one observation, evicting the oldest for that asset when the
@@ -321,11 +289,9 @@ func (s *Store) Migrated() int {
 // caller recording a scan is not told its scan was rejected because the log
 // could not be written.
 //
-// The one exception is an observation with no network, refused with
-// ErrNoNetwork before anything is stored: the store keys every sequence by
-// (network, asset), and an undeclared observation has nowhere honest to go.
-// Every report a Scanner produces names its network, so this only rejects
-// hand-built observations.
+// A file-backed store refuses an observation from another network with
+// ErrNetworkMismatch: recording it would write a log that Open then rejects.
+// One that names no network is recorded as the store's.
 func (s *Store) Append(o temporal.Observation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -333,8 +299,14 @@ func (s *Store) Append(o temporal.Observation) error {
 	if s.closed {
 		return ErrClosed
 	}
-	if o.Network == "" {
-		return fmt.Errorf("%w: %s at %s", ErrNoNetwork, o.Asset, o.At.Format(time.RFC3339))
+	if s.path != "" {
+		if o.Network == "" {
+			o.Network = s.network
+		}
+		if o.Network != s.network {
+			return fmt.Errorf("%w: %s holds %q records but the observation is from %q",
+				ErrNetworkMismatch, s.path, s.network, o.Network)
+		}
 	}
 	s.insertLocked(o)
 	if s.path == "" {
@@ -364,9 +336,7 @@ func (s *Store) Close() error {
 	return releaseLock(lock)
 }
 
-// List returns the observations for one asset on one network, oldest first.
-// The same asset on another network is a different sequence and is never
-// included.
+// List returns the observations for one asset, oldest first.
 //
 // The result is a copy. A caller that mutated the returned slice would
 // otherwise be editing the store, and a stored observation must not change when
@@ -375,21 +345,21 @@ func (s *Store) Close() error {
 // The slice is non-nil even when empty, so an empty history serializes as `[]`
 // and not `null`. "There are no observations" is a result and has to render as
 // one.
-func (s *Store) List(n horizon.Network, a mechanics.Asset) []temporal.Observation {
+func (s *Store) List(a mechanics.Asset) []temporal.Observation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	kept := s.byAsset[seriesKey{network: n, asset: a.String()}]
+	kept := s.byAsset[a.String()]
 	out := make([]temporal.Observation, len(kept))
 	copy(out, kept)
 	return out
 }
 
-// Len reports how many observations are retained for one asset on one network.
-func (s *Store) Len(n horizon.Network, a mechanics.Asset) int {
+// Len reports how many observations are retained for one asset.
+func (s *Store) Len(a mechanics.Asset) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.byAsset[seriesKey{network: n, asset: a.String()}])
+	return len(s.byAsset[a.String()])
 }
 
 // RetentionLimit reports the per-asset bound this store keeps, so an API
@@ -408,8 +378,7 @@ func (s *Store) MaxAssets() int {
 	return s.maxAssets
 }
 
-// AssetCount reports how many (network, asset) series the store currently
-// retains; the same asset on two networks counts twice. It is the
+// AssetCount reports how many assets the store currently retains. It is the
 // observable side of the global bound, used by tests and by an operator
 // checking that a file has not grown past its cap.
 func (s *Store) AssetCount() int {
@@ -418,8 +387,8 @@ func (s *Store) AssetCount() int {
 	return len(s.byAsset)
 }
 
-// insertLocked adds one observation and re-applies the retention bound. The
-// caller holds s.mu.
+// insertLocked adds one observation and re-applies both bounds. The caller
+// holds s.mu.
 func (s *Store) insertLocked(o temporal.Observation) {
 	s.addLocked(o)
 	s.evictAssetsLocked()
@@ -434,10 +403,10 @@ func (s *Store) countLocked() int {
 	return n
 }
 
-// addLocked inserts o into its series in time order and applies the per-asset
-// bound, but not the global one. The caller holds s.mu.
+// addLocked inserts o into its asset's sequence in time order and applies the
+// per-asset bound, but not the global one. The caller holds s.mu.
 func (s *Store) addLocked(o temporal.Observation) {
-	key := keyOf(o)
+	key := o.Asset.String()
 	list := append(s.byAsset[key], o)
 	// Observations arrive in scan order, which is usually but not always time
 	// order, and two observations may share a timestamp. Sorting here keeps the
@@ -460,15 +429,14 @@ func (s *Store) addLocked(o temporal.Observation) {
 // is never left half-evicted, because a partial history would read as complete.
 func (s *Store) evictAssetsLocked() {
 	for len(s.byAsset) > s.maxAssets {
-		var oldestKey seriesKey
+		oldestKey := ""
 		var oldestAt time.Time
-		found := false
 		for key, list := range s.byAsset {
 			// Lists are never empty: insertLocked appends before calling here.
 			latest := list[len(list)-1].At
-			if !found || latest.Before(oldestAt) ||
-				(latest.Equal(oldestAt) && key.less(oldestKey)) {
-				oldestKey, oldestAt, found = key, latest, true
+			if oldestKey == "" || latest.Before(oldestAt) ||
+				(latest.Equal(oldestAt) && key < oldestKey) {
+				oldestKey, oldestAt = key, latest
 			}
 		}
 		delete(s.byAsset, oldestKey)
@@ -504,7 +472,7 @@ func (s *Store) persistLocked() error {
 	w := bufio.NewWriter(tmp)
 	for _, key := range sortedKeys(s.byAsset) {
 		for _, o := range s.byAsset[key] {
-			b, err := json.Marshal(record(o, s.network))
+			b, err := json.Marshal(record(o))
 			if err != nil {
 				_ = tmp.Close()
 				return fmt.Errorf("history: encode observation: %w", err)
@@ -541,7 +509,9 @@ func (s *Store) persistLocked() error {
 //     Evidence was not persisted; reloaded observations have an empty slice.
 //   - v2: adds the evidence slice so EvidenceTransition survives a restart.
 //   - v3: adds the network the observation was made on. A record without it
-//     (v1 or v2) is read as pubnet, and the first write stamps the file.
+//     (v1 or v2) is read as pubnet, and the first write stamps the file. Also
+//     adds the check set and scanner identity, which stay empty when a record
+//     lacks them: which build produced it is not known.
 const logVersion = 3
 
 // logRecord is the persisted shape of one observation.
@@ -552,29 +522,28 @@ const logVersion = 3
 // built from. Keeping the two apart means a change to how severity is
 // displayed cannot silently change what the log contains, and it keeps the log
 // independent of mechanics.Severity having a symmetric JSON encoding.
-// Accountability and Evidence are omitempty so a record written before those
-// fields existed decodes with empty values rather than failing to load.
+// Fields added after v1 are omitempty so a record written before they existed
+// decodes with empty values rather than failing to load.
 type logRecord struct {
 	Version            int                      `json:"v"`
 	Asset              mechanics.Asset          `json:"asset"`
-	Network            horizon.Network          `json:"network,omitempty"`
 	At                 time.Time                `json:"at"`
 	Mechanics          mechanics.Mechanic       `json:"mechanics"`
 	BaseSeverity       uint32                   `json:"base_severity"`
 	Severity           uint32                   `json:"severity"`
 	Accountability     mechanics.Accountability `json:"accountability,omitempty"`
 	Evidence           []mechanics.Evidence     `json:"evidence,omitempty"`
-	Network            string                   `json:"network,omitempty"`
 	Undetermined       bool                     `json:"undetermined"`
 	UndeterminedChecks []string                 `json:"undetermined_checks,omitempty"`
+	Network            horizon.Network          `json:"network,omitempty"`
+	CheckSet           []string                 `json:"checks,omitempty"`
+	Scanner            string                   `json:"scanner,omitempty"`
 }
 
-func record(o temporal.Observation, network string) logRecord {
+func record(o temporal.Observation) logRecord {
 	return logRecord{
 		Version:            logVersion,
-		Network:            network,
 		Asset:              o.Asset,
-		Network:            o.Network,
 		At:                 o.At,
 		Mechanics:          o.Mechanics,
 		BaseSeverity:       uint32(o.Base),
@@ -583,13 +552,15 @@ func record(o temporal.Observation, network string) logRecord {
 		Evidence:           append([]mechanics.Evidence{}, o.Evidence...),
 		Undetermined:       o.Undetermined,
 		UndeterminedChecks: append([]string{}, o.UndeterminedChecks...),
+		Network:            o.Network,
+		CheckSet:           append([]string{}, o.CheckSet...),
+		Scanner:            o.Scanner,
 	}
 }
 
 func (r logRecord) observation() temporal.Observation {
 	return temporal.Observation{
 		Asset:              r.Asset,
-		Network:            r.Network,
 		At:                 r.At,
 		Mechanics:          r.Mechanics,
 		Base:               mechanics.Severity(r.BaseSeverity),
@@ -598,33 +569,17 @@ func (r logRecord) observation() temporal.Observation {
 		Evidence:           append([]mechanics.Evidence{}, r.Evidence...),
 		Undetermined:       r.Undetermined,
 		UndeterminedChecks: append([]string{}, r.UndeterminedChecks...),
+		Network:            r.Network,
+		CheckSet:           append([]string{}, r.CheckSet...),
+		Scanner:            r.Scanner,
 	}
 }
 
-// seriesKey identifies one sequence: an asset on one network.
-type seriesKey struct {
-	network horizon.Network
-	asset   string
-}
-
-func keyOf(o temporal.Observation) seriesKey {
-	return seriesKey{network: o.Network, asset: o.Asset.String()}
-}
-
-// less orders keys by network, then asset, so persistence and eviction ties
-// never depend on map iteration order.
-func (k seriesKey) less(o seriesKey) bool {
-	if k.network != o.network {
-		return k.network < o.network
-	}
-	return k.asset < o.asset
-}
-
-func sortedKeys(m map[seriesKey][]temporal.Observation) []seriesKey {
-	keys := make([]seriesKey, 0, len(m))
+func sortedKeys(m map[string][]temporal.Observation) []string {
+	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].less(keys[j]) })
+	sort.Strings(keys)
 	return keys
 }

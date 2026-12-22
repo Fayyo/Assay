@@ -31,10 +31,9 @@ import (
 //
 // docs/testing.md describes the pattern.
 
-// modelSeries are the series the generator draws from: three assets on each of
-// two networks, so the same CODE-ISSUER on both networks is exercised as two
-// independent histories, and more series than the smallest asset bound, so the
-// global bound evicts.
+// modelSeries are the series the generator draws from: three assets on one
+// network (a store is single-network; each served network has its own), and
+// more series than the smallest asset bound, so the global bound evicts.
 var modelSeries = func() []series {
 	assets := []mechanics.Asset{
 		{Code: "AQUA", Issuer: aquaIssuer},
@@ -42,7 +41,7 @@ var modelSeries = func() []series {
 		{Code: "USDZ", Issuer: aquaIssuer},
 	}
 	var out []series
-	for _, n := range []horizon.Network{horizon.PublicNet, horizon.TestNet} {
+	for _, n := range []horizon.Network{horizon.PublicNet} {
 		for _, a := range assets {
 			out = append(out, series{network: n, asset: a})
 		}
@@ -280,9 +279,9 @@ func compareStore(store *history.Store, model *storeModel) error {
 		return fmt.Errorf("asset count %d, model %d", got, want)
 	}
 	for i, s := range modelSeries {
-		got, want := store.List(s.network, s.asset), model.lists[i]
-		if len(got) != store.Len(s.network, s.asset) {
-			return fmt.Errorf("%s: Len %d disagrees with List (%d)", s, store.Len(s.network, s.asset), len(got))
+		got, want := store.List(s.asset), model.lists[i]
+		if len(got) != store.Len(s.asset) {
+			return fmt.Errorf("%s: Len %d disagrees with List (%d)", s, store.Len(s.asset), len(got))
 		}
 		if len(got) != len(want) {
 			return fmt.Errorf("%s: store holds %d observations %s, model %d %s",
@@ -418,15 +417,15 @@ func TestModelShrinkerFindsMinimalSequence(t *testing.T) {
 // TestReopenWithLowerAssetBoundKeepsWholeHistories is the counterexample the
 // model test shrank to, kept as a fixed regression. Reopening a log with a
 // lower asset bound used to apply the bound record by record while loading:
-// testnet/USDC's 09:00 record was read while pubnet/USDZ (12:00) looked newer,
+// pubnet/USDC's 09:00 record was read while pubnet/USDZ (12:00) looked newer,
 // so USDC was evicted, then re-created from its 26:00 record, and pubnet/USDZ
 // evicted in turn. USDC survived with half its history, which reads as
 // complete. The bound must judge each asset by its whole history.
 func TestReopenWithLowerAssetBoundKeepsWholeHistories(t *testing.T) {
 	ops := []storeOp{
 		{series: 2, minute: 12, severity: mechanics.Low}, // pubnet/USDZ
-		{series: 4, minute: 26, bits: 5},                 // testnet/USDC
-		{series: 4, minute: 9, bits: 1},                  // testnet/USDC, arriving late
+		{series: 1, minute: 26, bits: 5},                 // pubnet/USDC
+		{series: 1, minute: 9, bits: 1},                  // pubnet/USDC, arriving late
 		{reopen: true, retention: 5, maxAssets: 1},
 	}
 	if err := runStoreOps(t.TempDir(), ops, 3, 2); err != nil {

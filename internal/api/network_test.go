@@ -43,12 +43,17 @@ func twoNetworkServer(t *testing.T) (*api.Server, http.Handler) {
 	test.Horizon.BaseURL = horizon.DefaultTestnetURL
 	test.Network = horizon.TestNet
 
+	pubHistory := history.New()
 	srv := &api.Server{
 		Networks: map[horizon.Network]*scan.Scanner{
 			horizon.PublicNet: pub,
 			horizon.TestNet:   test,
 		},
-		History: history.New(),
+		History: pubHistory,
+		Histories: map[horizon.Network]*history.Store{
+			horizon.PublicNet: pubHistory,
+			horizon.TestNet:   history.New(),
+		},
 		Metrics: api.NewMetrics(),
 		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -135,8 +140,10 @@ func TestSameAssetOnTwoNetworksHasIndependentHistories(t *testing.T) {
 		}
 	}
 
-	if got := srv.History.AssetCount(); got != 2 {
-		t.Fatalf("store holds %d series, want 2 (one per network)", got)
+	for n, store := range srv.Histories {
+		if got := store.AssetCount(); got != 1 {
+			t.Fatalf("%s store holds %d assets, want 1", api.NetworkName(n), got)
+		}
 	}
 
 	// The default is pubnet, exactly as before the parameter existed.

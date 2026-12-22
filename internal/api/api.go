@@ -40,6 +40,14 @@ type Scanner interface {
 	ScanWithHolder(ctx context.Context, a mechanics.Asset, holder string) (*mechanics.Report, error)
 }
 
+// BatchScanner resolves and scans assets for POST /api/v1/scan/batch.
+// BatchScanner is injectable so batch behavior can be tested without network
+// access; production leaves it nil and uses Server.Scanner.
+type BatchScanner interface {
+	ResolveAsset(ctx context.Context, raw string) (mechanics.Asset, error)
+	ScanWithHolder(ctx context.Context, a mechanics.Asset, holder string) (*mechanics.Report, error)
+}
+
 // Server serves scan results and recorded observation history.
 type Server struct {
 	// Scanner answers a server built for one network: the network it reads is
@@ -52,10 +60,18 @@ type Server struct {
 	// scanner owns its own reputation and asset-list caches, so a cached answer
 	// read for one network is never served for another.
 	Networks map[horizon.Network]*scan.Scanner
+	// BatchScanner is the resolver/scanner used by the batch endpoint.
+	// Nil uses Scanner.
+	BatchScanner BatchScanner
 	// History stores one observation per successful scan. It is a pointer so a
 	// caller can replace the default in-memory store with a file-backed one
 	// (history.Open) or with a pre-seeded store in a test.
 	History *history.Store
+	// Histories holds one history store per network when the server answers
+	// several (#632). Each store is single-network, as the on-disk log format
+	// is, so one network's observations can never reach another's sequence. It
+	// is nil for a single-network server, where History serves every request.
+	Histories map[horizon.Network]*history.Store
 	// Health reports per-upstream reachability for GET /readyz. It is a
 	// pointer so a test can wire the prober to a stub upstream; when nil,
 	// handleReadyz builds one from the server's own clients.
@@ -95,6 +111,12 @@ type Server struct {
 	// public deployments should configure this to protect upstream services
 	// (Horizon, StellarExpert) from being hammered under Assay's User-Agent.
 	ScanLimiter *RateLimiter
+	// BatchConcurrency bounds concurrent item scans in one batch request.
+	// Zero uses DefaultBatchConcurrency.
+	BatchConcurrency int
+	// BatchTimeout bounds the whole batch request. Zero uses
+	// DefaultBatchTimeout.
+	BatchTimeout time.Duration
 	// EventsLimiter bounds concurrent SSE connections for GET /api/v1/events.
 	// When nil, Handler installs a default limiter.
 	EventsLimiter *EventsLimiter
@@ -136,6 +158,7 @@ func NewServer(log *slog.Logger) *Server {
 var Routes = []string{
 	"GET /api/v1/meta",
 	"GET /api/v1/scan",
+	"POST /api/v1/scan/batch",
 	"GET /api/v1/history",
 	"GET /api/v1/events",
 	"GET /api/v1/exposure",
@@ -190,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	handlers := map[string]http.HandlerFunc{
 		"GET /api/v1/meta":        s.handleMeta,
 		"GET /api/v1/scan":        scanHandler,
+		"POST /api/v1/scan/batch": s.handleBatchScan,
 		"GET /api/v1/history":     s.handleHistory,
 		"GET /api/v1/events":      s.handleEvents,
 		"GET /api/v1/exposure":    s.withExposureLimit(limiter, s.handleExposure),
@@ -504,6 +528,17 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, report)
 }
 
+// historyFor returns the store that holds network n's observations: the
+// per-network store when the server answers several networks, otherwise the
+// single History. It is nil when no history is configured, or when several
+// networks are served and none is kept for n.
+func (s *Server) historyFor(n horizon.Network) *history.Store {
+	if len(s.Histories) > 0 {
+		return s.Histories[n]
+	}
+	return s.History
+}
+
 // RecordObservation appends one observation to the history store and, when it
 // differs from the previous observation for the same asset on the same
 // network, publishes the transition to the SSE clients subscribed to that
@@ -516,18 +551,19 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 // one rather than guessing, so a testnet scan never derives a transition from
 // a pubnet observation.
 func (s *Server) RecordObservation(asset string, obs temporal.Observation) error {
-	if s.History == nil {
+	store := s.historyFor(obs.Network)
+	if store == nil {
 		return nil
 	}
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
 	var prev temporal.Observation
-	prevList := s.History.List(obs.Network, obs.Asset)
+	prevList := store.List(obs.Asset)
 	if len(prevList) > 0 {
 		prev = prevList[len(prevList)-1]
 	}
-	if err := s.History.Append(obs); err != nil {
+	if err := store.Append(obs); err != nil {
 		return fmt.Errorf("append observation history: %w", err)
 	}
 	if !prev.At.IsZero() {
@@ -584,6 +620,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	// Enforce client cap.
 	if !s.EventsLimiter.Acquire() {
+		// A semaphore cannot say when a slot frees. The heartbeat is when a
+		// dead stream is noticed and its slot released, so wait one interval.
+		w.Header().Set("Retry-After", strconv.Itoa(int(eventsHeartbeatInterval/time.Second)))
 		writeJSON(w, http.StatusTooManyRequests, apiErr(codeRateLimited, "too many SSE connections"))
 		return
 	}

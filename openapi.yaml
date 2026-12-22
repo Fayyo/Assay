@@ -137,6 +137,35 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/scan/batch:
+    post:
+      summary: Scan a batch of assets
+      description: >-
+        Accepts up to 50 assets and scans at most 4 at once. Results stay in
+        request order. Every item is answered independently: a failed asset
+        returns an error in its result without failing the batch. Each item
+        consumes one token from the configured scan rate limiter.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchRequest'
+      responses:
+        '200':
+          description: One report or error for every requested asset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchResponse'
+        '400':
+          description: Invalid JSON, missing assets, or more than 50 assets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
   /api/v1/history:
     get:
       summary: Read an asset's recorded observations and derived transitions
@@ -265,6 +294,12 @@ paths:
           $ref: '#/components/responses/MethodNotAllowed'
         '429':
           description: Too many concurrent SSE connections. Retry-After header gives seconds to wait.
+          headers:
+            Retry-After:
+              description: Minimum number of seconds the client should wait before retrying.
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:
@@ -333,6 +368,12 @@ paths:
           $ref: '#/components/responses/MethodNotAllowed'
         '429':
           description: Rate limited. Retry-After header gives seconds to wait.
+          headers:
+            Retry-After:
+              description: Minimum number of seconds the client should wait before retrying.
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:
@@ -390,7 +431,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/Readiness'
         '503':
-          description: Degraded, unavailable, or unknown; see status and upstreams.
+          description: Degraded, unavailable, or unknown; see status and upstreams. Retry-After header gives seconds to wait.
+          headers:
+            Retry-After:
+              description: Minimum number of seconds the client should wait before retrying.
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:
@@ -562,6 +609,36 @@ components:
           type: string
           enum: [undetermined, unevaluated, stale, inconsistent, partial_check_set, scan_failed]
           description: Machine-readable refusal kind; present when attestable is false.
+    BatchRequest:
+      type: object
+      required: [assets]
+      properties:
+        assets:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: string
+          description: Asset identifiers in the order they should be returned.
+    BatchResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchResult'
+    BatchResult:
+      type: object
+      required: [asset]
+      properties:
+        asset:
+          type: string
+          description: The requested asset identifier.
+        report:
+          $ref: '#/components/schemas/Report'
+        error:
+          $ref: '#/components/schemas/Error'
     Error:
       type: object
       required: [error, code]
@@ -947,6 +1024,21 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Evidence'
+        network:
+          type: string
+          description: >-
+            Passphrase of the network the facts were read from. Absent on
+            observations recorded before it was stored.
+        checks:
+          type: array
+          description: IDs of the checks that ran.
+          items:
+            type: string
+        scanner:
+          type: string
+          description: >-
+            Identity of the scanner build that took the observation. Absent
+            when it was not recorded.
     Transition:
       type: object
       description: >-
@@ -1010,7 +1102,12 @@ components:
           $ref: '#/components/schemas/Severity'
         attribution:
           type: string
-          enum: [none, capability, reputation, both]
+          enum: [none, capability, reputation, both, scanner]
+        scanner_changed:
+          type: boolean
+          description: >-
+            The two observations were taken by different scanner builds or with
+            different check sets. Any movement is then attributed to "scanner".
         deescalation:
           $ref: '#/components/schemas/Deescalation'
         accountability:
@@ -1030,7 +1127,7 @@ components:
           $ref: '#/components/schemas/Severity'
         attribution:
           type: string
-          enum: [none, capability, reputation, both]
+          enum: [none, capability, reputation, both, scanner]
           description: The axis that produced the fall.
         sources:
           type: array

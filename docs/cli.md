@@ -7,7 +7,8 @@ scripts can ask for a tab-separated `-raw` form where one exists. `verify` and
 
 ```
 usage:
-  assay scan CODE-ISSUER|C...     classify one asset and print the report as JSON
+  assay scan [-format json|text] [-holder G...] CODE-ISSUER|C...
+                                  classify one asset and print the report
                                   (a C... SAC address is resolved via Stellar RPC)
   assay attestation CODE-ISSUER   print the on-chain attest() arguments for one asset
   assay verify [-json] [-max-age SECS] [-differential [-rpc URL]]
@@ -27,7 +28,7 @@ usage:
                                   compare a stored hash with canonical preimage bytes
   assay checks                    print every check's ID and description
   assay serve [-addr] [-history PATH] [-history-retention N] [-observe FILE] [-observe-interval DURATION]
-              [-attested FILE [-registry-rpc URL] [-staleness-window D]]
+              [-attested FILE [-registry-rpc URL] [-staleness-window D]] [-record DIR | -replay DIR]
                                   serve the HTTP API and UI
   assay healthcheck [-url URL]
                                   probe a running server's /healthz endpoint
@@ -58,6 +59,8 @@ contract's name() is read through Stellar RPC and accepted only if re-deriving
 its SAC address reproduces the input.
 
 The scan command additionally accepts:
+  -format json|text       output JSON (default) or a human-readable summary
+  -holder G...            add the holder's trustline exposure to the report
   -record DIR             save every upstream response into DIR with a
                           manifest, for later -replay
   -replay DIR             serve every upstream response from a recording;
@@ -85,10 +88,12 @@ The verify command additionally accepts:
 
 The serve command additionally accepts:
   -history-retention N    observations kept per asset (default 256)
-  -history-migrate-network NAME
-                          stamp an older -history log, written before
-                          observations named their network, with NAME and
-                          rewrite it; such a log is refused without this
+  -network NAME[=URL]     network to serve; repeat to serve several (-network
+                          pubnet -network testnet), each optionally with its own
+                          Horizon URL (env ASSAY_SCAN_NETWORK for one)
+  -verifier-dir DIR       serve the in-browser bundle verifier at /verify from
+                          DIR's assay.wasm and wasm_exec.js (make verifier-wasm;
+                          env ASSAY_VERIFIER_DIR)
   -observe FILE           path to asset list file (text lines or attested.json) for scheduled observation
   -observe-interval DURATION
                           interval between scheduled scans (default 6h)
@@ -105,9 +110,11 @@ The serve command additionally accepts:
                           (env ASSAY_RPC_URL)
   -staleness-window D     attestation age that counts as stale (default: the
                           file's cadence)
-  -verifier-dir DIR       serve the in-browser bundle verifier at /verify from
-                          DIR's assay.wasm and wasm_exec.js (make verifier-wasm;
-                          env ASSAY_VERIFIER_DIR)
+  -record DIR             save every upstream response into DIR with a
+                          manifest, written when the server shuts down
+  -replay DIR             serve every upstream response from a recording;
+                          an unrecorded request fails instead of reaching
+                          the network
 ```
 
 Commands that consume SEP-0042 asset lists (`scan`, `attestation`, `history`,
@@ -149,7 +156,7 @@ Assay scans pubnet unless told otherwise. To scan testnet:
 See [networks.md](networks.md) for how each check behaves on testnet, the
 undetermined rules, the evidence binding and the `ASSAY_NETWORK` caveat.
 
-```
+```sh
 ./assay scan -network testnet CODE-ISSUER
 ./assay serve -network testnet
 ASSAY_NETWORK=testnet ./assay serve
@@ -197,7 +204,7 @@ inapplicable, so the reputation finding stays undetermined.
 One `assay serve` can answer for pubnet and testnet at once. Give `-network`
 once per network, optionally with that network's Horizon:
 
-```
+```sh
 ./assay serve -network pubnet -network testnet
 ./assay serve -network pubnet=https://horizon.example.org -network testnet=https://horizon-testnet.stellar.org
 ```
@@ -210,9 +217,11 @@ answer from the other ledger. Every network-scoped response names its network
 in the `X-Assay-Network` header and, for history and exposure, in the body.
 See [api.md](api.md#networks).
 
-History, the rate limiter and `/metrics` are keyed by network as well as by
-asset, so the same `CODE-ISSUER` on both networks has two independent
-histories. `/readyz` reports each network separately (see
+Each network keeps its own history, rate-limit state and `/metrics` series, so
+the same `CODE-ISSUER` on both networks has two independent histories. With
+`-history PATH`, the default network keeps `PATH` and every other network keeps
+`PATH.NAME` (for example `PATH.testnet`); each file is an ordinary single-network
+history log. `/readyz` reports each network separately (see
 [api.md](api.md#get-readyz)).
 
 With more than one `-network`, every network's Horizon comes from its own
@@ -223,28 +232,6 @@ observation (`-observe`) scans the default network: pubnet when it is served,
 otherwise the first `-network` given. One server started with a single
 `-network` behaves exactly as before.
 
-#### A history log from before networks were recorded
-
-History records now carry the network they were observed on (log record
-version 3). A `-history` file written by an older server has no network, and
-Assay cannot know which ledger it came from, so `serve` refuses to start on
-it rather than guess:
-
-```
-history: log records carry no network: /data/history.jsonl line 1 (log version 2) was written before observations named their network, …
-```
-
-If you know which network the old server scanned (it was pubnet unless you
-started it with `-network testnet` or a testnet Horizon), say so once:
-
-```
-./assay serve -history /data/history.jsonl -history-migrate-network pubnet
-```
-
-The records are stamped and the log is rewritten as version 3 before the
-server starts serving, so later starts need no flag. See
-[history.md](history.md#networks).
-
 ### The Horizon endpoint (`-horizon`)
 
 `scan`, `attestation` and `serve` take `-horizon URL` to choose the Horizon
@@ -253,7 +240,7 @@ variable, which in turn overrides the public default
 (`https://horizon.stellar.org`). Evidence URLs in the report name the endpoint
 that actually answered, so a report produced against a private Horizon says so.
 
-```
+```sh
 ./assay scan -network pubnet -horizon https://horizon.example.org CODE-ISSUER
 ./assay attestation -network pubnet -horizon https://horizon.example.org CODE-ISSUER
 ./assay serve -addr :8080 -network pubnet -horizon https://horizon.example.org
@@ -264,8 +251,23 @@ that actually answered, so a report produced against a private Horizon says so.
 Scans one asset and prints the full report: the findings, the reasoning behind
 each, and the evidence every conclusion is attributed to.
 
-```
+```sh
 ./assay scan CODE-ISSUER              # the findings and reasoning
+```
+
+Use `-format text` for a short human-readable summary, or leave the format at
+its default `json` for the complete report:
+
+```sh
+./assay scan -format text CODE-ISSUER
+./assay scan -format json CODE-ISSUER
+```
+
+Add `-holder G...` (or `M...`, or `C...`) to include that account's
+trustline exposure under the report's `exposure` key:
+
+```sh
+./assay scan -holder GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN CODE-ISSUER
 ```
 
 The network's native asset is not scannable: it has no issuer account, so
@@ -309,10 +311,10 @@ deliberately does not submit anything: signing belongs to whoever holds the
 attester key, and keeping derivation separate from submission means the
 numbers going on-chain can be inspected before a key ever touches them.
 
-```
+```sh
 ./assay attestation CODE-ISSUER       # severity, flags, evidence_hash
 ./assay attestation -preimage CODE-ISSUER   # + the bytes the hash commits to
-./assay attestation -raw CODE-ISSUER  # just `SEVERITY<TAB>FLAGS<TAB>HASH`
+./assay attestation -raw CODE-ISSUER  # just `SEVERITY<TAB>FLAGS<TAB>HASH<TAB>PREIMAGE_VERSION`
 ```
 
 `-preimage-version vN` renders the report under a historical encoding instead
@@ -321,7 +323,7 @@ of the one it binds, and accepts `v1`, `v2`, `v3`, `v4` or the full
 scan is `v4`), but never add one: asking for a version that binds something
 the report lacks is refused.
 
-```
+```sh
 ./assay attestation -preimage -preimage-version v1 CODE-ISSUER
 ```
 
@@ -331,8 +333,13 @@ verifier must re-render those bytes rather than compare against whatever the
 current scanner emits. The version the report itself binds is unchanged; only
 the rendering is. An unknown version is refused before anything is printed.
 
-With `-raw` and no `-preimage-version`, the output is unchanged: three fields,
-`SEVERITY<TAB>FLAGS<TAB>HASH`. With `-preimage-version`, a fourth field is
+With `-raw` and no `-preimage-version`, the output is the `attest()` argument
+list: four fields, `SEVERITY<TAB>FLAGS<TAB>HASH<TAB>PREIMAGE_VERSION`, where
+`PREIMAGE_VERSION` is the number of the encoding the hash was computed under
+(`3` for `assay-evidence-v3`). The registry stores that number as given
+([#609](https://github.com/use-assay/Assay/issues/609)), so it is printed rather
+than assumed; it is the last field so a script reading the first three is
+unaffected. With `-preimage-version`, a fourth field is
 appended — the hash the report renders under the version the current binary
 would pick — so a caller can tell evidence drift from metadata drift:
 
@@ -349,7 +356,7 @@ attestation: the exact response bytes the scan read, the report, the preimage,
 the digest and the scanner identity. The scan is recorded into a private
 temporary directory first, so a failed scan leaves no half-written archive.
 
-```
+```sh
 ./assay attestation -bundle attestation.tar.gz CODE-ISSUER
 ./assay verify -bundle attestation.tar.gz
 ```
@@ -363,7 +370,7 @@ Checks one asset end to end: re-scans it, recomputes the evidence hash, reads
 the on-chain attestation through Soroban RPC simulation without external dependencies, and reports whether the two
 agree. It replaces two commands and a human comparing hex by eye.
 
-```
+```sh
 ./assay verify CODE-ISSUER
 ./assay verify -json CODE-ISSUER
 ./assay verify -max-age 3600 CODE-ISSUER   # also treat an old attestation as stale
@@ -433,7 +440,7 @@ reported as such and never rendered as agreement.
 touches no network and runs no scan: it recomputes the digest from the archived
 preimage and checks every file the manifest binds.
 
-```
+```sh
 ./assay verify -bundle attestation.tar.gz
 ./assay verify -bundle attestation.tar.gz -json
 ```
@@ -453,7 +460,7 @@ capability bits added and removed, severity movement, accountability movement,
 and evidence-only changes. It runs the same detectors the history API uses, so
 "what changed" has one definition across the CLI and HTTP surfaces.
 
-```
+```sh
 ./assay scan CODE-ISSUER > before.json
 # ... time passes ...
 ./assay scan CODE-ISSUER > after.json
@@ -463,8 +470,12 @@ and evidence-only changes. It runs the same detectors the history API uses, so
 
 Both documents must carry the same `schema_version` and describe the same
 asset. An undetermined side is reported as undetermined, not as "no change";
-[transitions.md](transitions.md) defines each state. The command validates the
-saved files but does not re-derive either verdict.
+[transitions.md](transitions.md) defines each state. Reports from different
+networks are not compared, and that is reported as unknown too. If the check sets
+differ, a `scanner:` line says so and severity movement is attributed to the
+scanner. A saved report does not name the build that wrote it, so two reports
+from different scanner versions with the same checks are not told apart. The
+command validates the saved files but does not re-derive either verdict.
 
 ## assay history
 
@@ -485,7 +496,7 @@ An observation that does not reduce to a known transition prints as
 `unknown`. The history view deliberately does not re-derive the verdict; it
 reports what each observation said.
 
-```
+```sh
 ./assay history CODE-ISSUER           # the observations as JSON
 ./assay history -raw CODE-ISSUER      # `ASSET<TAB>SEVERITY<TAB>TRANSITION<TAB>REASON`
 ```
@@ -530,7 +541,7 @@ checks the current bytes and then tests the supported v1-v4 representation
 changes. This comparison only downgrades a supplied preimage, since newer
 encodings bind metadata that older versions do not contain.
 
-```
+```sh
 ./assay verify-preimage HASH preimage.txt
 ./assay verify-preimage -version assay-evidence-v1 HASH preimage.txt
 ./assay attestation -preimage CODE-ISSUER | jq -r .preimage | ./assay verify-preimage HASH -
@@ -551,7 +562,7 @@ outcomes:
 Prints every check's ID and `Describe()` text from the default engine, matching
 the check set bound into v2/v3/v4 preimages.
 
-```
+```sh
 ./assay checks
 ```
 
@@ -573,7 +584,7 @@ instance** — the full flag table, where state lives and how to back it up,
 which probe to wire to what, metrics, rate limits, a reverse-proxy example and
 a hardened systemd unit — is covered in [serving.md](serving.md).
 
-```
+```sh
 ./assay serve -addr :8080
 ./assay serve -addr :8080 -history /var/lib/assay/history.jsonl
 ./assay serve -addr :8080 -history /var/lib/assay/history.jsonl -history-retention 1024
@@ -612,7 +623,7 @@ Probes a running server's liveness endpoint. It exists for the container
 image's `HEALTHCHECK`, which cannot use a shell or curl because the runtime is
 `scratch`.
 
-```
+```sh
 ./assay healthcheck
 ./assay healthcheck -url http://127.0.0.1:9090/healthz -timeout 2s
 ```
@@ -629,7 +640,7 @@ scanner produces this binary's reports, which preimage encoding it binds, and
 how the binary was built. `assay -version` and `assay --version` print the
 same thing.
 
-```
+```sh
 ./assay version
 ```
 
@@ -666,7 +677,7 @@ what is wrong, with a fix hint for each failure. It probes Horizon, Soroban RPC
 and StellarExpert with a short timeout and compares the network passphrases
 Horizon and Soroban RPC report against the selected network.
 
-```
+```sh
 ./assay doctor -network testnet
 ./assay doctor -network pubnet -horizon https://horizon.stellar.org \
   -rpc https://mainnet.sorobanrpc.com

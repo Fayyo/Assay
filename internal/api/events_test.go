@@ -208,7 +208,7 @@ func TestEventsStreamDeliversTransition(t *testing.T) {
 	}
 
 	// Manually broadcast the transition since we bypassed handleScan.
-	prevList := srv.History.List(horizon.PublicNet, mechanics.Asset{Code: testCode, Issuer: testIssuer})
+	prevList := srv.History.List(mechanics.Asset{Code: testCode, Issuer: testIssuer})
 	if len(prevList) >= 2 {
 		transition, err := temporal.Between(prevList[len(prevList)-2], prevList[len(prevList)-1])
 		if err == nil && transition.State == temporal.Valid {

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/use-assay/assay/internal/archive"
 	"github.com/use-assay/assay/internal/attest"
 	"github.com/use-assay/assay/internal/bundle"
 	"github.com/use-assay/assay/internal/differential"
@@ -452,7 +454,10 @@ func verifyBundle(path string, asJSON bool, w io.Writer) (int, error) {
 	return exitSuccess, nil
 }
 
-func runVerify(args []string) error {
+// runVerify writes the verdict to d.stdout and returns a commandExitError for
+// every outcome other than agreement. It never exits the process itself, so the
+// command can be run in a test like the others.
+func runVerify(args []string, d commandDeps) error {
 	fs := newFlagSet("verify")
 	cache := cacheFlags(fs)
 	maxAge := fs.Int64("max-age", 0, "treat an attestation older than this many seconds as stale (0 disables the age check)")
@@ -467,8 +472,12 @@ func runVerify(args []string) error {
 		"Soroban RPC endpoint for the registry (env ASSAY_RPC_URL)")
 	contractID := fs.String("contract", envOr("ASSAY_CONTRACT_ID", registry.DefaultContractID),
 		"registry contract id (env ASSAY_CONTRACT_ID)")
-	network := registryNetworkFlags(fs, os.Stderr)
+	network := registryNetworkFlags(fs, d.stderr)
 	scanNetwork := verifyScanNetwork(fs)
+	atLedger := fs.Uint64("at-ledger", 0,
+		"verify the issuer flags from the history archive checkpoint containing this ledger instead of a live scan")
+	archiveURL := fs.String("archive-url", envOr("ASSAY_ARCHIVE_URL", "https://history.stellar.org/prd/core-testnet/core_testnet_001"),
+		"history archive URL used by -at-ledger (env ASSAY_ARCHIVE_URL)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -482,17 +491,19 @@ func runVerify(args []string) error {
 		if *differentialEnabled {
 			return fmt.Errorf("verify -bundle cannot run -differential: a bundle has no live scan to re-derive flags from")
 		}
-		code, err := verifyBundle(*bundlePath, *asJSON, os.Stdout)
+		if *atLedger != 0 {
+			return fmt.Errorf("verify -bundle cannot run -at-ledger: a bundle has no issuer account to read from an archive")
+		}
+		code, err := verifyBundle(*bundlePath, *asJSON, d.stdout)
 		if err != nil {
 			// A bundle that cannot be read or parsed is not a mismatch: no
 			// claim could be checked at all. It gets the same exit code as an
 			// unverifiable scan so a script never reads "broken archive" as
 			// "the attestation disagrees".
-			fmt.Fprintln(os.Stderr, "assay:", err)
-			os.Exit(exitUnverifiable)
+			return &commandExitError{code: exitUnverifiable, err: err}
 		}
 		if code != exitSuccess {
-			os.Exit(code)
+			return &commandExitError{code: code}
 		}
 		return nil
 	}
@@ -507,6 +518,36 @@ func runVerify(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	if *atLedger != 0 {
+		if *atLedger > math.MaxUint32 {
+			return fmt.Errorf("verify -at-ledger: ledger %d is out of range", *atLedger)
+		}
+		client := &archive.Client{BaseURL: *archiveURL}
+		flags, header, err := client.FlagsAtLedger(ctx, uint32(*atLedger), asset.Issuer)
+		if err != nil {
+			return fmt.Errorf("verify -at-ledger: %w", err)
+		}
+		result := struct {
+			Issuer         string        `json:"issuer"`
+			Checkpoint     uint32        `json:"checkpoint"`
+			BucketListHash string        `json:"bucket_list_hash"`
+			Flags          horizon.Flags `json:"flags"`
+		}{asset.Issuer, header.LedgerSeq, fmt.Sprintf("%x", header.BucketListHash), flags}
+		if *asJSON {
+			enc := json.NewEncoder(d.stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(result); err != nil {
+				return fmt.Errorf("verify -at-ledger: encode: %w", err)
+			}
+		} else {
+			_, _ = fmt.Fprintf(d.stdout, "issuer %s at checkpoint %d (ledger %d)\n", result.Issuer, header.LedgerSeq, *atLedger)
+			_, _ = fmt.Fprintf(d.stdout, "bucket list hash %s\n", result.BucketListHash)
+			_, _ = fmt.Fprintf(d.stdout, "flags: auth_required=%t auth_revocable=%t auth_immutable=%t auth_clawback_enabled=%t\n",
+				flags.AuthRequired, flags.AuthRevocable, flags.AuthImmutable, flags.AuthClawbackEnabled)
+		}
+		return nil
+	}
+
 	differentialRPC := ""
 	if *differentialEnabled {
 		differentialRPC = *rpcURL
@@ -518,7 +559,7 @@ func runVerify(args []string) error {
 	if err != nil {
 		return err
 	}
-	scanner := scan.NewWithOptions(cache())
+	scanner := d.scanner(nil, cache())
 	if hz != "" {
 		scanner.Horizon = horizon.New(hz)
 		scanner.Network = declared
@@ -529,7 +570,7 @@ func runVerify(args []string) error {
 			}
 		}
 	}
-	reader := newRegistryReader(*registryRPC, *contractID, *network)
+	reader := d.registryReader(*registryRPC, *contractID, *network)
 	res, verdict := verifyAsset(ctx, asset, *maxAge, time.Now(),
 		scanner.ScanWithSubject,
 		reader, differentialRPC)
@@ -537,11 +578,11 @@ func runVerify(args []string) error {
 		return verdict
 	}
 
-	if err := writeVerifyResult(os.Stdout, res, *asJSON); err != nil {
+	if err := writeVerifyResult(d.stdout, res, *asJSON); err != nil {
 		return err
 	}
 	if code := verifyExitCode(res); code != exitSuccess {
-		os.Exit(code)
+		return &commandExitError{code: code}
 	}
 	return nil
 }

@@ -73,14 +73,14 @@ func TestBetweenSameNetworkNamesIt(t *testing.T) {
 	}
 }
 
-// An observation that declares no network predates network scoping. It is
-// not treated as a different network, so saved reports from before the field
-// existed still compare.
-func TestBetweenUndeclaredNetworkStillCompares(t *testing.T) {
+// An observation that declares no network cannot be shown to be on the same
+// ledger as one that does, so the pair is Unknown (never Valid). It is not a
+// cross-network error: nothing says the networks differ.
+func TestBetweenUndeclaredNetworkIsUnknown(t *testing.T) {
 	old := networkObs("", 1, 0)
 	now := networkObs(horizon.PublicNet, 2, 0)
 	tr, err := temporal.Between(old, now)
-	if err != nil || tr.State != temporal.Valid {
-		t.Fatalf("Between(undeclared, pubnet) = %s, %v; want valid, nil", tr.State, err)
+	if err != nil || tr.State != temporal.Unknown {
+		t.Fatalf("Between(undeclared, pubnet) = %s, %v; want unknown, nil", tr.State, err)
 	}
 }

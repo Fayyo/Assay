@@ -147,10 +147,10 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 
 	all := []temporal.Observation{}
 	retention, maxAssets := 0, 0
-	if s.History != nil {
-		all = s.History.List(ns.network, asset)
-		retention = s.History.RetentionLimit()
-		maxAssets = s.History.MaxAssets()
+	if store := s.historyFor(ns.network); store != nil {
+		all = store.List(asset)
+		retention = store.RetentionLimit()
+		maxAssets = store.MaxAssets()
 	}
 
 	resp := historyResponse{

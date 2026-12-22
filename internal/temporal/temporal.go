@@ -37,6 +37,7 @@ import (
 
 	horizon "github.com/use-assay/assay/internal/horizon/horizondata"
 	"github.com/use-assay/assay/internal/mechanics"
+	"github.com/use-assay/assay/internal/version"
 )
 
 // Observation is one asset's capability at one time.
@@ -90,6 +91,16 @@ type Observation struct {
 	// verifier is left with when an evidence_hash matches no re-scan. See
 	// EvidenceTransition in evidence.go.
 	Evidence []mechanics.Evidence `json:"evidence,omitempty"`
+
+	// CheckSet is the IDs of the checks that ran. A check that was added or
+	// dropped can move a verdict with no change in the asset.
+	CheckSet []string `json:"checks,omitempty"`
+	// Scanner is the identity of the build that took the observation (the
+	// value the v4 evidence preimage binds), so a rule change between releases
+	// is not attributed to the issuer. Empty means it was not recorded. Builds
+	// without a stamped version all carry the same identity and cannot be told
+	// apart by it.
+	Scanner string `json:"scanner,omitempty"`
 }
 
 // ObservationFromReport captures an Observation from a completed scan.
@@ -97,7 +108,15 @@ type Observation struct {
 // It copies rather than references: a stored observation must not change when a
 // later report is produced, or a transition would be computed against a moving
 // target.
+//
+// The report must come from this process. A Report records that it is
+// scanner-bound but not by which build, so the identity is read from the
+// running one; a report decoded from a file may have been written by another.
 func ObservationFromReport(rep *mechanics.Report) Observation {
+	scanner := ""
+	if rep.ScannerBound {
+		scanner = version.Current()
+	}
 	return Observation{
 		Asset:              rep.Asset,
 		Network:            rep.Network,
@@ -109,6 +128,8 @@ func ObservationFromReport(rep *mechanics.Report) Observation {
 		Undetermined:       rep.Undetermined,
 		UndeterminedChecks: append([]string{}, rep.UndeterminedChecks...),
 		Evidence:           append([]mechanics.Evidence{}, rep.Evidence...),
+		CheckSet:           append([]string{}, rep.CheckSet...),
+		Scanner:            scanner,
 	}
 }
 
@@ -124,8 +145,9 @@ const (
 	// Valid means two complete observations with distinct times. A Valid
 	// transition may still carry an empty difference; that is "no change".
 	Valid State = "valid"
-	// Unknown means one or both observations are undetermined, so no transition
-	// can be derived. It is not "no change": a source that did not answer could
+	// Unknown means no transition can be derived from the pair: an observation
+	// is undetermined, the two describe different networks (or only one records
+	// its network), or they share a timestamp. It is not "no change": a source that did not answer could
 	// have hidden exactly the change being asked about.
 	Unknown State = "unknown"
 	// Missing means fewer than two observations exist, so there is nothing to
@@ -173,6 +195,11 @@ type Transition struct {
 	SeverityAfter  mechanics.Severity `json:"severity_after"`
 	// Attribution names which axis moved severity, if any.
 	Attribution Attribution `json:"attribution"`
+	// ScannerChanged reports that the two observations were taken by different
+	// scanner builds or with different check sets, whether or not anything
+	// moved. Like the other movement fields it is set only on a Valid
+	// transition.
+	ScannerChanged bool `json:"scanner_changed,omitempty"`
 	// Deescalation is set exactly when final severity fell between the two
 	// observations. It is the typed, attributed form of a severity decrease:
 	// it names the source whose claim was withdrawn, so a consumer does not
@@ -258,12 +285,9 @@ func between(from, to Observation) Transition {
 			"between two points in time, and only one is present here. This is " +
 			"not a no-change result."
 		return finish(t)
-	case crossNetwork(t.From, t.To):
+	case t.From.Network != t.To.Network:
 		t.State = Unknown
-		t.Reason = "the observations were read from different networks (" +
-			string(t.From.Network) + " and " + string(t.To.Network) + "). The " +
-			"same asset can exist on both with different flags, so no change " +
-			"can be derived between them. This is not a no-change result."
+		t.Reason = networkReason(t.From, t.To)
 		return finish(t)
 	case t.From.At.Equal(t.To.At):
 		t.State = Unknown
@@ -288,6 +312,7 @@ func between(from, to Observation) Transition {
 	t.RemovedNames = t.Removed.Names()
 	t.BaseBefore, t.BaseAfter = t.From.Base, t.To.Base
 	t.SeverityBefore, t.SeverityAfter = t.From.Severity, t.To.Severity
+	t.ScannerChanged = scannerChanged(t.From, t.To)
 	t.Attribution = attribution(t.From, t.To)
 	t.Deescalation = deescalation(t)
 	return finish(t)
@@ -324,6 +349,28 @@ func Of(observations []Observation) Transition {
 
 	ordered := ordered(observations)
 	return between(ordered[len(ordered)-2], ordered[len(ordered)-1])
+}
+
+// networkReason explains why two observations whose networks do not match
+// cannot be compared. An unrecorded network is refused as well as a different
+// one: "we do not know which ledger this was" is not "the same ledger".
+func networkReason(from, to Observation) string {
+	const tail = " This is not a no-change result."
+	switch {
+	case from.Network == "":
+		return "the earlier observation does not record which network it was " +
+			"read from and the later one is from \"" + string(to.Network) +
+			"\", so they cannot be shown to describe the same asset." + tail
+	case to.Network == "":
+		return "the later observation does not record which network it was " +
+			"read from and the earlier one is from \"" + string(from.Network) +
+			"\", so they cannot be shown to describe the same asset." + tail
+	default:
+		return "the observations are from different networks (\"" +
+			string(from.Network) + "\" and \"" + string(to.Network) + "\"). " +
+			"The same code and issuer on two networks are two assets, so the " +
+			"difference between them is not something the issuer did." + tail
+	}
 }
 
 // undeterminedReason names the incomplete side and the checks that did not

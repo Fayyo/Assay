@@ -42,7 +42,7 @@ var apiModelSeries = func() []apiSeries {
 		{Code: "USDZ", Issuer: aquaIssuer},
 	}
 	var out []apiSeries
-	for _, n := range []horizon.Network{horizon.PublicNet, horizon.TestNet} {
+	for _, n := range []horizon.Network{horizon.PublicNet} {
 		for _, a := range assets {
 			out = append(out, apiSeries{network: n, asset: a})
 		}
@@ -268,11 +268,19 @@ func (r *apiModelRun) at(minute int) time.Time {
 // disagreement with the model. It never calls t.Fatal, so it can be shrunk.
 func (r *apiModelRun) run(ops []apiOp) (err error) {
 	srv, h := twoNetworkServer(r.t)
-	srv.History = history.NewWithLimits(apiModelRetention, apiModelMaxAssets)
+	// A store is single-network, so the model drives pubnet's store; testnet's
+	// is a separate store (see TestSameAssetOnTwoNetworksHasIndependentHistories).
+	setHistory := func(st *history.Store) {
+		srv.History = st
+		srv.Histories[horizon.PublicNet] = st
+	}
+	setHistory(history.NewWithLimits(apiModelRetention, apiModelMaxAssets))
 	if r.path != "" {
-		if srv.History, err = history.OpenWithLimits(r.path, apiModelRetention, apiModelMaxAssets); err != nil {
+		st, err := history.OpenWithLimits(r.path, apiModelRetention, apiModelMaxAssets)
+		if err != nil {
 			return fmt.Errorf("open: %w", err)
 		}
+		setHistory(st)
 	}
 	defer func() { _ = srv.History.Close() }()
 
@@ -294,7 +302,11 @@ func (r *apiModelRun) run(ops []apiOp) (err error) {
 			}
 		case opRestart:
 			if stepErr = srv.History.Close(); stepErr == nil {
-				srv.History, stepErr = history.OpenWithLimits(r.path, apiModelRetention, apiModelMaxAssets)
+				var st *history.Store
+				st, stepErr = history.OpenWithLimits(r.path, apiModelRetention, apiModelMaxAssets)
+				if stepErr == nil {
+					setHistory(st)
+				}
 			}
 		case opQuery:
 			var before *time.Time

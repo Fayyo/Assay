@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,14 +25,9 @@ const (
 
 func at(day int) time.Time { return time.Date(2026, 9, day, 0, 0, 0, 0, time.UTC) }
 
-// pub is the network every observation in these tests is read from, unless a
-// test says otherwise.
-const pub = horizon.PublicNet
-
 func obs(code, issuer string, t time.Time, bits mechanics.Mechanic) temporal.Observation {
 	return temporal.Observation{
 		Asset:     mechanics.Asset{Code: code, Issuer: issuer},
-		Network:   pub,
 		At:        t,
 		Mechanics: bits,
 		Severity:  mechanics.Clear,
@@ -41,7 +38,7 @@ func obs(code, issuer string, t time.Time, bits mechanics.Mechanic) temporal.Obs
 // "no observations" for a nil-marshalled null.
 func TestStoreEmpty(t *testing.T) {
 	s := history.New()
-	got := s.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	got := s.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	if got == nil {
 		t.Fatal("List returned nil; an empty history must be an empty slice, not null")
 	}
@@ -59,7 +56,7 @@ func TestStoreAppendAndListAreOrderedByTime(t *testing.T) {
 	mustAppend(t, s, obs("AQUA", aquaIssuer, at(1), 0))
 	mustAppend(t, s, obs("AQUA", aquaIssuer, at(2), mechanics.MechAuthRevocable))
 
-	got := s.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	got := s.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	if len(got) != 3 {
 		t.Fatalf("List returned %d observations, want 3", len(got))
 	}
@@ -75,10 +72,10 @@ func TestStoreKeepsAssetsSeparate(t *testing.T) {
 	mustAppend(t, s, obs("AQUA", aquaIssuer, at(1), 0))
 	mustAppend(t, s, obs("USDC", usdcIssuer, at(1), mechanics.MechAuthRevocable))
 
-	if n := s.Len(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer}); n != 1 {
+	if n := s.Len(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer}); n != 1 {
 		t.Fatalf("AQUA has %d observations, want 1", n)
 	}
-	got := s.List(pub, mechanics.Asset{Code: "USDC", Issuer: usdcIssuer})
+	got := s.List(mechanics.Asset{Code: "USDC", Issuer: usdcIssuer})
 	if len(got) != 1 || got[0].Asset.Code != "USDC" {
 		t.Fatalf("USDC history = %+v, want a single USDC observation", got)
 	}
@@ -89,10 +86,10 @@ func TestStoreListReturnsCopy(t *testing.T) {
 	s := history.New()
 	mustAppend(t, s, obs("AQUA", aquaIssuer, at(1), 0))
 
-	got := s.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	got := s.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	got[0].Mechanics = mechanics.MechClawbackEnabled
 
-	again := s.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	again := s.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	if again[0].Mechanics != 0 {
 		t.Fatal("mutating the returned slice edited the stored observation")
 	}
@@ -105,7 +102,7 @@ func TestStoreRetentionDropsOldest(t *testing.T) {
 	mustAppend(t, s, obs("AQUA", aquaIssuer, at(2), 0))
 	mustAppend(t, s, obs("AQUA", aquaIssuer, at(3), 0))
 
-	got := s.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	got := s.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	if len(got) != 2 {
 		t.Fatalf("retention kept %d observations, want 2", len(got))
 	}
@@ -135,14 +132,14 @@ func TestStoreFileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	got := second.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	got := second.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	if len(got) != 2 {
 		t.Fatalf("reopened store has %d AQUA observations, want 2", len(got))
 	}
 	if got[0].At != at(1) || got[1].At != at(2) {
 		t.Fatalf("reopened store lost time order: %v, %v", got[0].At, got[1].At)
 	}
-	if n := second.Len(pub, mechanics.Asset{Code: "USDC", Issuer: usdcIssuer}); n != 1 {
+	if n := second.Len(mechanics.Asset{Code: "USDC", Issuer: usdcIssuer}); n != 1 {
 		t.Fatalf("reopened store has %d USDC observations, want 1", n)
 	}
 	if err := second.Close(); err != nil {
@@ -170,7 +167,7 @@ func TestStoreFileRetentionPersists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	got := reopened.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	got := reopened.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	if len(got) != 2 {
 		t.Fatalf("reopened with %d observations, want the 2 retained ones", len(got))
 	}
@@ -190,6 +187,9 @@ func TestStoreFileRetentionPersists(t *testing.T) {
 // the second Open refuses with a clear, matchable error, and ownership returns
 // to a later caller once the first store is closed.
 func TestOpenRefusesSecondWriter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the history lock needs flock; on Windows it is a documented no-op")
+	}
 	path := filepath.Join(t.TempDir(), "history.jsonl")
 
 	first, err := history.Open(path)
@@ -251,7 +251,7 @@ func TestStoreFilePersistsAccountability(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer func() { _ = reopened.Close() }()
-	got := reopened.List(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	got := reopened.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
 	if len(got) != 1 || got[0].Accountability != mechanics.AccountabilityVerified {
 		t.Fatalf("accountability lost on reopen: %+v", got)
 	}
@@ -277,13 +277,13 @@ func TestStoreGlobalAssetBoundEvictsLeastRecentlyObserved(t *testing.T) {
 	if n := s.AssetCount(); n != 2 {
 		t.Fatalf("store keeps %d assets, want the global bound of 2", n)
 	}
-	if n := s.Len(pub, usdc); n != 0 {
+	if n := s.Len(usdc); n != 0 {
 		t.Fatalf("USDC kept %d observations, want the least recently observed asset evicted", n)
 	}
-	if n := s.Len(pub, aqua); n != 2 {
+	if n := s.Len(aqua); n != 2 {
 		t.Fatalf("AQUA kept %d observations, want its full per-asset history", n)
 	}
-	if n := s.Len(pub, testX); n != 1 {
+	if n := s.Len(testX); n != 1 {
 		t.Fatalf("TESTX kept %d observations, want 1", n)
 	}
 	if got := s.MaxAssets(); got != 2 {
@@ -372,7 +372,7 @@ func TestStoreGlobalBoundAppliesOnOpen(t *testing.T) {
 		t.Fatalf("reopened store keeps %d assets, want 2", n)
 	}
 	// The oldest observation belongs to AQUA, so AQUA is the asset evicted.
-	if n := narrow.Len(pub, mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer}); n != 0 {
+	if n := narrow.Len(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer}); n != 0 {
 		t.Fatalf("AQUA kept %d observations, want the oldest-observed asset evicted", n)
 	}
 	mustAppend(t, narrow, obs("KALE", aquaIssuer, at(9), 0))
@@ -502,5 +502,66 @@ func TestOpenForNetworkMigrationFromPreNetworkLogs(t *testing.T) {
 		if rec.Network != history.PubnetPassphrase {
 			t.Errorf("line %d: network = %q, want %q", i, rec.Network, history.PubnetPassphrase)
 		}
+	}
+}
+
+// A reload must not lose what makes two observations comparable, and a log must
+// never take an observation from another network: relabelled, it would turn a
+// cross-network pair valid; kept as is, the log could not be reopened.
+func TestStoreFilePersistsNetworkChecksAndScanner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	s, err := history.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	o := obs("AQUA", aquaIssuer, at(1), 0)
+	o.Network, o.CheckSet, o.Scanner = horizon.PublicNet, []string{"capability"}, "v1.2.3"
+	mustAppend(t, s, o)
+	foreign := obs("AQUA", aquaIssuer, at(2), 0)
+	foreign.Network = horizon.TestNet
+	if err := s.Append(foreign); !errors.Is(err, history.ErrNetworkMismatch) {
+		t.Errorf("Append(testnet) to a pubnet log: err = %v, want ErrNetworkMismatch", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := history.Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+	got := reopened.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+	if len(got) != 1 || got[0].Network != horizon.PublicNet || got[0].Scanner != "v1.2.3" ||
+		len(got[0].CheckSet) != 1 || got[0].CheckSet[0] != "capability" {
+		t.Fatalf("lost on reopen: %+v", got)
+	}
+}
+
+// Logs written by earlier versions still load. A missing network is read as
+// pubnet; the scanner and check set stay empty. A version this build does not
+// know is refused.
+func TestStoreReadsOlderLogVersions(t *testing.T) {
+	record := func(v int) string {
+		return fmt.Sprintf(`{"v":%d,"asset":{"code":"AQUA","issuer":%q},"at":"2026-09-01T00:00:00Z",`+
+			`"mechanics":2,"base_severity":2,"severity":2,"undetermined":false}`+"\n", v, aquaIssuer)
+	}
+	for v, readable := range map[int]bool{0: false, 1: true, 2: true, 3: true, 4: false} {
+		path := filepath.Join(t.TempDir(), "history.jsonl")
+		if err := os.WriteFile(path, []byte(record(v)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := history.Open(path)
+		if (err == nil) != readable {
+			t.Errorf("v%d: Open error = %v, want readable %t", v, err, readable)
+		}
+		if err != nil {
+			continue
+		}
+		got := s.List(mechanics.Asset{Code: "AQUA", Issuer: aquaIssuer})
+		if len(got) != 1 || got[0].Network != horizon.PublicNet || got[0].Scanner != "" || len(got[0].CheckSet) != 0 {
+			t.Errorf("v%d: loaded %+v, want one pubnet observation with no scanner or checks", v, got)
+		}
+		_ = s.Close()
 	}
 }

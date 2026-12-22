@@ -121,6 +121,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scan/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan a batch of assets
+         * @description Accepts up to 50 assets and scans at most 4 at once. Results stay in request order. Every item is answered independently: a failed asset returns an error in its result without failing the batch. Each item consumes one token from the configured scan rate limiter.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BatchRequest"];
+                };
+            };
+            responses: {
+                /** @description One report or error for every requested asset. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BatchResponse"];
+                    };
+                };
+                /** @description Invalid JSON, missing assets, or more than 50 assets. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                405: components["responses"]["MethodNotAllowed"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/history": {
         parameters: {
             query?: never;
@@ -294,6 +347,8 @@ export interface paths {
                 /** @description Too many concurrent SSE connections. Retry-After header gives seconds to wait. */
                 429: {
                     headers: {
+                        /** @description Minimum number of seconds the client should wait before retrying. */
+                        "Retry-After"?: number;
                         [name: string]: unknown;
                     };
                     content: {
@@ -372,6 +427,8 @@ export interface paths {
                 /** @description Rate limited. Retry-After header gives seconds to wait. */
                 429: {
                     headers: {
+                        /** @description Minimum number of seconds the client should wait before retrying. */
+                        "Retry-After"?: number;
                         [name: string]: unknown;
                     };
                     content: {
@@ -508,9 +565,11 @@ export interface paths {
                         "application/json": components["schemas"]["Readiness"];
                     };
                 };
-                /** @description Degraded, unavailable, or unknown; see status and upstreams. */
+                /** @description Degraded, unavailable, or unknown; see status and upstreams. Retry-After header gives seconds to wait. */
                 503: {
                     headers: {
+                        /** @description Minimum number of seconds the client should wait before retrying. */
+                        "Retry-After"?: number;
                         [name: string]: unknown;
                     };
                     content: {
@@ -740,6 +799,19 @@ export interface components {
              */
             error_kind?: "undetermined" | "unevaluated" | "stale" | "inconsistent" | "partial_check_set" | "scan_failed";
         };
+        BatchRequest: {
+            /** @description Asset identifiers in the order they should be returned. */
+            assets: string[];
+        };
+        BatchResponse: {
+            results: components["schemas"]["BatchResult"][];
+        };
+        BatchResult: {
+            /** @description The requested asset identifier. */
+            asset: string;
+            report?: components["schemas"]["Report"];
+            error?: components["schemas"]["Error"];
+        };
         Error: {
             /** @description Human-readable description of the problem. */
             error: string;
@@ -924,6 +996,12 @@ export interface components {
             undetermined: boolean;
             undetermined_checks?: string[];
             evidence?: components["schemas"]["Evidence"][];
+            /** @description Passphrase of the network the facts were read from. Absent on observations recorded before it was stored. */
+            network?: string;
+            /** @description IDs of the checks that ran. */
+            checks?: string[];
+            /** @description Identity of the scanner build that took the observation. Absent when it was not recorded. */
+            scanner?: string;
         };
         /** @description The derived difference between two consecutive observations. A state other than "valid" means no comparison could be made; it never means "no change". */
         Transition: {
@@ -946,7 +1024,9 @@ export interface components {
             severity_before: components["schemas"]["Severity"];
             severity_after: components["schemas"]["Severity"];
             /** @enum {string} */
-            attribution: "none" | "capability" | "reputation" | "both";
+            attribution: "none" | "capability" | "reputation" | "both" | "scanner";
+            /** @description The two observations were taken by different scanner builds or with different check sets. Any movement is then attributed to "scanner". */
+            scanner_changed?: boolean;
             deescalation?: components["schemas"]["Deescalation"];
             accountability: components["schemas"]["AccountabilityMovement"];
         };
@@ -958,7 +1038,7 @@ export interface components {
              * @description The axis that produced the fall.
              * @enum {string}
              */
-            attribution: "none" | "capability" | "reputation" | "both";
+            attribution: "none" | "capability" | "reputation" | "both" | "scanner";
             /** @description Evidence sources that withdrew an escalation-causing claim, sorted and deduplicated. Empty when severity fell without a source's evidence recording the withdrawal. */
             sources: string[];
             reason?: string;

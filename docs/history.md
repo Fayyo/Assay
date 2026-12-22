@@ -74,14 +74,16 @@ this document does not claim otherwise.
 | `max_assets` | the global cap on assets the store retains (see [Bounds](#bounds-two-of-them)) |
 
 An observation carries `mechanics` (the full bitset, as a number), `base_severity`
-and `severity` (level names), and `undetermined` with `undetermined_checks`. The
+and `severity` (level names), and `undetermined` with `undetermined_checks`.
+`network`, `checks` and `scanner` say where and by what it was taken, and are
+absent on observations recorded before they were stored. The
 full bitset is stored rather than only the capability bits, so a later question
 about a bit the comparison does not handle yet can be answered without re-taking
 the observation.
 
 `transitions` entries are the same shape `internal/temporal` produces from two
 observations: `added`/`removed` capability bits with names, severity before and
-after, an `attribution` (`capability`, `reputation`, `both`, or `none`), and an
+after, an `attribution` (`capability`, `reputation`, `both`, `scanner`, or `none`), `scanner_changed` when the two were not taken by the same build and checks, and an
 `accountability` movement with `from`/`to` values and its own `state`. They are
 computed per request, never stored; the accountability axis is specified in
 [transitions.md](transitions.md#accountability-movement).
@@ -210,7 +212,12 @@ The store lives in [`internal/history`](../internal/history):
   the API displays, and every record carries a `v` field. A future change to
    either shape cannot be read as this one. `accountability` is persisted so a
    reopened log can still derive an accountability movement; older records
-   without the field load with it empty rather than failing to open.
+   without the field load with it empty rather than failing to open. Version 3
+   added `network`, `checks` and `scanner`. A record without `checks` or
+   `scanner` loads with them empty; one without `network` is read as pubnet. A
+   log for another network is refused at startup, and so is an observation from
+   another network when it is appended. A version this
+   build does not know is refused, so an older `assay` cannot open a newer log.
 
 ### Durability and writers
 
@@ -284,47 +291,29 @@ alongside each difference.
 
 ### Networks
 
-A history belongs to a **(network, asset)** pair, not to an asset. The same
-`CODE-ISSUER` on pubnet and on testnet are two assets that share a name: their
-flags, holders and issuers' behaviour are independent, and a transition derived
-between a pubnet observation and a testnet one would describe a change that
-never happened. So:
+A history belongs to one network. The same `CODE-ISSUER` on pubnet and on
+testnet are two assets that share a name, and a transition derived between a
+pubnet observation and a testnet one would describe a change that never
+happened. So:
 
+- **A store is single-network.** A file-backed log records the network it was
+  written for and is refused, naming the file, by a server scanning another
+  (see the log format above). A server answering several networks
+  (`serve -network pubnet -network testnet`) keeps one store per network: the
+  default network keeps `-history PATH` and every other network keeps
+  `PATH.NAME`, each an ordinary log. In memory, each network has its own store.
 - **Every observation names its network.** `temporal.Observation` carries
   `network` (the ledger passphrase). It is bookkeeping, outside every
   `evidence_hash` preimage: the preimage already binds the network itself (from
   `assay-evidence-v3`), and adding the field changes no digest.
-- **The store is keyed by (network, asset).** `Store.List(network, asset)` and
-  `Store.Len(network, asset)` take both; an `Append` without a network is
-  refused with `ErrNoNetwork` rather than filed under a guess. Retention applies
-  per series; `max_assets` counts series, so the same asset on two networks
-  uses two of the 512.
 - **Comparing across networks is refused.** `temporal.Between` returns a
   `*temporal.CrossNetworkError` (matching `temporal.ErrCrossNetwork`) and a
   transition in state `unknown` when the two observations name different
-  networks. Observations that do not name a network (a saved report from before
-  networks were recorded) still compare, as they always did.
+  networks. An observation that names no network cannot be shown to match one
+  that does, so that pair is `unknown` too, without an error.
 - **The response says which network.** `GET /api/v1/history` carries
   `network`, and takes `?network=` like every network-scoped endpoint
   ([api.md](api.md#networks)).
-
-**Old logs are refused, not guessed.** The on-disk record is now version 3,
-which adds `network`. A log written by an older server (versions 1 and 2) has
-no network, and nothing in it says which ledger it came from — the old server
-scanned pubnet by default, but `-network testnet` or a testnet Horizon made it
-scan testnet with an identical log. Opening such a log fails with
-`ErrUnnetworked`, naming the file and line, unless the operator states the
-network:
-
-```sh
-assay serve -history /data/history.jsonl -history-migrate-network pubnet
-```
-
-The migration stamps every un-networked record with that network and rewrites
-the log as version 3 immediately (atomically, as every write is), so the next
-start needs no flag and a crash before the first scan cannot lose the decision.
-Records that already name a network are left alone. The server logs how many
-records it migrated.
 
 ## Storage cost and ceiling
 
@@ -400,8 +389,7 @@ The endpoint's four required cases — empty history, a single observation,
 multiple observations with a transition, and an observation that is
 undetermined — are covered hermetically, with no network, along with pagination
 (`TestHistoryPaginationWalksTheHistory`, including the page-boundary transition),
-the global bound, network separation and the un-networked-log refusal and
-migration (`internal/history/network_test.go`, `internal/api/network_test.go`), and a
+the global bound, network separation (`internal/api/network_test.go`), and a
 model-based test (see [testing.md](testing.md#model-based-tests)):
 
 ```sh

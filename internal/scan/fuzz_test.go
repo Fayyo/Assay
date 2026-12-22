@@ -87,7 +87,6 @@ func FuzzParseAsset(f *testing.F) {
 		"USDC-" + strings.ToLower(issuer),
 		"TOOLONGASSETCODE-" + issuer,
 		"US DC-" + issuer,
-		// The native asset is understood input, refused with ErrNativeAsset.
 		"XLM",
 		"native",
 	} {
@@ -100,9 +99,9 @@ func FuzzParseAsset(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in string) {
 		a, err := scan.ParseAsset(in)
 		if err != nil {
-			// A rejected input must report ErrBadAsset, or ErrNativeAsset for
-			// the native asset (understood, but not scannable), and must not
-			// leave a half-built asset for a caller to use by mistake.
+			// A rejected input must report ErrBadAsset, or ErrNativeAsset for the
+			// native asset's names, and must not leave a half-built asset for a
+			// caller to use by mistake.
 			if !errors.Is(err, scan.ErrBadAsset) && !errors.Is(err, scan.ErrNativeAsset) {
 				t.Fatalf("ParseAsset(%q) error = %v, want ErrBadAsset or ErrNativeAsset", in, err)
 			}

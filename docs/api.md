@@ -282,6 +282,27 @@ Status codes:
 - `502 Bad Gateway`: the scan failed on an underlying network or upstream
   error; the message names the failing source.
 
+### `POST /api/v1/scan/batch`
+
+Scans up to 50 assets in one request, with at most 4 concurrent item scans.
+The request body is:
+
+```json
+{"assets":["USDC-GA5Z...", "EURC-GA5Z..."]}
+```
+
+The response contains one `results` entry per requested asset, in request
+order. A successful entry carries `report`; a failed entry carries `error`
+with a stable `code` and a human-readable message. One item failure does not
+fail the batch. Invalid JSON, a missing/empty `assets` array, or more than 50
+assets is a `400` with code `invalid_param` or `missing_param`.
+
+When `Server.ScanLimiter` is configured, each item consumes one token. A
+rate-limited item is returned as an independent `error` with code
+`rate_limited`; the other items still complete. The batch endpoint is
+otherwise subject to the same 30-second request deadline as a single scan,
+and the item scans share the server's cache.
+
 #### Checking one holder's exposure: `holder=`
 
 `GET /api/v1/scan?asset=CODE-ISSUER&holder=G...` (or `M...`, or `C...`)
@@ -689,6 +710,20 @@ Status codes:
 Serves the single-file UI: one embedded HTML page over the same API, for a
 human with a browser. It is not a client-generator target and carries no
 contract beyond being HTML; the API endpoints above are the interface.
+
+The page has two modes, each restorable from its URL:
+
+- **One asset**, `/?asset=CODE-ISSUER` (optionally `&holder=G…|M…`): the scan,
+  its attestation arguments and its observation history.
+- **Account exposure**, `/?account=G…|M…`: every asset the account holds, one
+  row each, over `GET /api/v1/exposure`. Pages load with "Load more" until
+  `next_cursor` is absent; until then the page says the list is partial. A
+  `429` is shown with its `Retry-After` wait counting down, and the page is
+  requested again only after it. Undetermined assets (a check did not
+  complete: the severity is a floor) and failed ones (no answer at all) are
+  labelled as such, never as complete. Each row links to the one-asset view
+  with `?asset=&holder=`. Like the endpoint, the view renders no aggregate,
+  count of safe assets or portfolio score.
 
 Status codes:
 

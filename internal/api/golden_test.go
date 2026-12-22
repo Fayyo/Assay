@@ -180,7 +180,7 @@ func TestGoldenShapeDiffNamesARemovedField(t *testing.T) {
 
 // goldenScanHandler builds the handler under test: the production Server over
 // a real scan.Scanner whose upstreams replay the committed fixture captures.
-func goldenScanHandler(t *testing.T) http.Handler {
+func goldenScanHandler(t testing.TB) http.Handler {
 	t.Helper()
 	srv := &api.Server{
 		Scanner: goldenScanner(t, func() time.Time { return goldenClock }),
@@ -192,7 +192,7 @@ func goldenScanHandler(t *testing.T) http.Handler {
 
 // goldenScanner is a real pubnet scan.Scanner whose upstreams replay the
 // committed fixture captures, with every clock it stamps pinned to now.
-func goldenScanner(t *testing.T, now func() time.Time) *scan.Scanner {
+func goldenScanner(t testing.TB, now func() time.Time) *scan.Scanner {
 	t.Helper()
 
 	fixtures := filepath.Join("..", "mechanics", "testdata", goldenSubject)
@@ -296,7 +296,7 @@ func (tr *goldenSingleHostTransport) RoundTrip(req *http.Request) (*http.Respons
 	return resp, nil
 }
 
-func readGoldenFixture(t *testing.T, path string) []byte {
+func readGoldenFixture(t testing.TB, path string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {

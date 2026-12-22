@@ -100,6 +100,18 @@ Go, the Rust channel and targets from `assay-contracts/rust-toolchain.toml`,
 and the `stellar` CLI version from the toolchain table below, so the versions
 are read from the repo's pins rather than repeated in the container file.
 
+The **Dev container** workflow (`.github/workflows/devcontainer.yml`) builds
+that image and runs `make doctor`, `go test ./...` and `make contract-test`
+inside it. It runs when the container, a pinned version or the doctor changes,
+and fails when a version is bumped in one place only. To run the same check
+locally, build from the repository root, because the Dockerfile copies the pin
+files from there:
+
+```sh
+docker build -t assay-dev -f .devcontainer/Dockerfile .
+docker run --rm -v "$PWD":/workspace -w /workspace assay-dev make doctor
+```
+
 Shell scripts are checked with ShellCheck at warning severity in CI. Run the
 same check locally from the repository root:
 
@@ -144,6 +156,23 @@ release derived from it, because the preimage must be byte-identical across
 toolchains; a version below the floor could not build the module and is
 deliberately not in the matrix.
 
+### macOS and Windows
+
+CI runs the full Go test suite on `ubuntu-latest`, `macos-latest` and
+`windows-latest` (the `cross-os` job in `.github/workflows/ci.yml`). On a
+Windows checkout use PowerShell or Git Bash; the Go commands are the same:
+
+```powershell
+go test ./...
+go build ./cmd/assay
+```
+
+No test is excluded by operating system. A test that genuinely needs a
+Unix-only facility (a shell, a signal or a POSIX path) calls `t.Skip` with
+the reason on Windows, so the gap is visible in the log rather than silent.
+Shell scripts (`scripts/*.sh`, `Makefile` recipes) and the contract toolchain
+stay Linux/macOS; on Windows run the Go suite directly or use WSL for those.
+
 ### Dependency policy
 
 No new Go or Rust dependency is added without a maintainer decision, as the
@@ -180,13 +209,23 @@ cargo audit --file assay-contracts/Cargo.lock
 
 Reproducing a wasm hash recorded in [docs/deployment.md](docs/deployment.md)
 takes the same toolchain the deployment was built with, not just the same
-source. Three versions decide the optimized bytes:
+source. Three versions decide the optimized bytes. The source on `main` builds
+with the pinned toolchain; the deployed contracts were built with an earlier
+one, and stay recorded as such until a redeploy is recorded:
 
-| Component | Recorded build |
-| --- | --- |
-| `stellar` CLI | 27.1.0 |
-| Rust target | `wasm32v1-none` |
-| `soroban-sdk` | 27.0.5 |
+| Component | Pinned (this source) | Recorded deployment build |
+| --- | --- | --- |
+| `stellar` CLI | 30.1.0 | 27.1.0 |
+| Rust target | `wasm32v1-none` | `wasm32v1-none` |
+| `soroban-sdk` | 30.1.0 | 27.0.5 |
+
+The pinned CLI is `STELLAR_CLI_VERSION` in the Makefile, the version the CI
+contract job installs, and the `stellar_cli` that
+`assay-contracts/wasm-size-baseline.json` was recorded with; bump all three
+together. `make verify-wasm` compares against the recorded deployment build,
+so it reports `unverifiable` under the pinned CLI until the next redeploy
+records new hashes; to reproduce the deployed bytes, build the deployment's
+source ref (`make verify-wasm SOURCE_REF=<ref>`) with CLI 27.1.0.
 
 The Rust compiler channel is pinned in
 `assay-contracts/rust-toolchain.toml`, together with the `rustfmt` and `clippy`
@@ -320,6 +359,23 @@ The checklist it prints (also in the PR template) covers the part CI cannot
 check: no unjustified dependency, no threshold moved without a reason
 traceable to the attestation run, nothing published that the evidence does
 not support.
+
+### Documented commands are tested
+
+`go test ./cmd/assay/ -run DocExamples` runs every `assay` command shown in a
+shell fence in `README.md`, `CONTRIBUTING.md` and `docs/*.md`, offline, against
+stubbed sources. When you add or change an example:
+
+- Put commands in a `sh`, `bash`, `shell` or `console` fence. An `./assay`
+  command in an unmarked fence fails the test.
+- An example must exit 0. If it is meant to fail, say so on the same line, for
+  example `# expect: exit 5`, and the test checks for that code.
+- Use the existing placeholders (`CODE-ISSUER`, `HASH`, `C...`, `$ISSUER`), or
+  add a new one to `cmd/assay/doc_examples_test.go`.
+- A command that cannot run offline goes in `docExampleAllowlist` in that file,
+  with the reason.
+
+### Tests and the network
 
 Tests must not require network access. Fetchers are interfaces; tests use
 fixtures captured from real responses under `internal/*/testdata/`. When you
@@ -491,8 +547,8 @@ to tell.
 
 ### Failed scheduled runs
 
-The three scheduled workflows — Reproducibility, Security, and Deployment
-drift — report their outcome through a tracking issue instead of ending red
+The scheduled workflows that check something — Reproducibility, Security,
+Deployment drift, Differential and Soak among them — report their outcome through a tracking issue instead of ending red
 into the void ([#277](https://github.com/use-assay/Assay/issues/277)). One
 issue per workflow, titled `Scheduled workflow failure: <workflow>` and
 labelled `scheduled-failure`: a failure opens it, or comments on it, with the

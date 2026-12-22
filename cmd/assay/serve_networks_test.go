@@ -113,8 +113,8 @@ func TestServeScannersRefusesAmbiguousEndpoints(t *testing.T) {
 
 func TestServeNetworksFlagParsing(t *testing.T) {
 	var s serveNetworks
-	if err := s.Set("futurenet"); err == nil {
-		t.Error("accepted an unknown network")
+	if err := s.Set(""); err == nil {
+		t.Error("accepted an empty network")
 	}
 	if err := s.Set("pubnet"); err != nil {
 		t.Fatal(err)

@@ -31,3 +31,5 @@ node_modules/
 
 # In-browser bundle verifier (make verifier-wasm)
 /build/
+# Python bytecode cache from local script runs.
+__pycache__/
