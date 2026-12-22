@@ -984,8 +984,6 @@ export interface components {
         /** @description One recorded scan, as retained by the history store: the report's verdict fields plus the full mechanic bitset. */
         Observation: {
             asset: components["schemas"]["Asset"];
-            /** @description Full passphrase of the Stellar network the observation was read from. Every observation the history store returns carries one; an observation is identified by (network, asset). */
-            network?: string;
             /** Format: date-time */
             at: string;
             /** @description The full mechanic bitset the report carried, as a number. */
